@@ -1,4 +1,4 @@
-# Builds and publishes a release when a version tag is pushed:
+# Builds everything, and publishes a release when a version tag is pushed:
 #
 #     git tag v0.2.0
 #     git push origin v0.2.0
@@ -6,6 +6,12 @@
 # It builds the Windows host, the Windows app (MSI) and the Android app (APK),
 # signs the update description, and attaches everything to a GitHub release.
 # Installed apps find it from there (client/src-tauri/src/update.rs).
+#
+# A push to main runs the same build and tests without signing or publishing.
+# That is also what fills the build cache: GitHub only lets a tag's build read
+# a cache saved from the default branch, never one saved from another tag. So
+# a release is quick when main has been built since the dependencies last
+# changed, and within the last week (unused caches are dropped after 7 days).
 #
 # Secrets it needs (tools/setup-release.ps1 walks through making them):
 #   UPDATE_SIGNING_KEY         the private key from tools/update-key.mjs
@@ -16,9 +22,19 @@ name: Release
 on:
   push:
     tags: ['v*']
+    branches: [main]
+    # Applies to branch pushes only; a tag always builds.
+    paths-ignore: ['**.md', 'LICENSE', 'NOTICE']
+  workflow_dispatch:
 
 permissions:
   contents: write
+
+# A newer push to main replaces the build of an older one. A release is never
+# cancelled.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   release:
@@ -30,22 +46,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Version from the tag
-        shell: pwsh
-        run: |
-          $version = '${{ github.ref_name }}'.TrimStart('v')
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "The tag must look like v1.2.3 (got ${{ github.ref_name }})." }
-          "VERSION=$version" | Add-Content $env:GITHUB_ENV
-          # The apps and the host take their version from these files.
-          $conf = 'client/src-tauri/tauri.conf.json'
-          (Get-Content $conf -Raw) -replace '"version":\s*"[^"]+"', "`"version`": `"$version`"" | Set-Content $conf -NoNewline
-          foreach ($toml in 'Cargo.toml', 'client/src-tauri/Cargo.toml') {
-            $text = Get-Content $toml -Raw
-            $text = [regex]::new('(?m)^version\s*=\s*"[^"]+"').Replace($text, "version = `"$version`"", 1)
-            Set-Content $toml $text -NoNewline
-          }
-
       - name: Check the secrets are there
+        if: github.ref_type == 'tag'
         shell: pwsh
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
@@ -61,22 +63,49 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      # The version above changed each crate's own entry in its lock file.
-      # Bring those entries up to date (dependencies stay exactly as locked).
-      - name: Refresh the lock files for this version
+      # Compiled dependencies for both crates, Android target included. This
+      # comes before the version is written into the manifests so that a tag
+      # looks up the same cache its commit saved from main.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            client/src-tauri -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Version from the tag
+        if: github.ref_type == 'tag'
         shell: pwsh
         run: |
+          $version = '${{ github.ref_name }}'.TrimStart('v')
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "The tag must look like v1.2.3 (got ${{ github.ref_name }})." }
+          "VERSION=$version" | Add-Content $env:GITHUB_ENV
+          # The apps and the host take their version from these files.
+          $conf = 'client/src-tauri/tauri.conf.json'
+          (Get-Content $conf -Raw) -replace '"version":\s*"[^"]+"', "`"version`": `"$version`"" | Set-Content $conf -NoNewline
+          foreach ($toml in 'Cargo.toml', 'client/src-tauri/Cargo.toml') {
+            $text = Get-Content $toml -Raw
+            $text = [regex]::new('(?m)^version\s*=\s*"[^"]+"').Replace($text, "version = `"$version`"", 1)
+            Set-Content $toml $text -NoNewline
+          }
+          # That changed each crate's own entry in its lock file. Bring those
+          # entries up to date (dependencies stay exactly as locked).
           cargo update --workspace
           cargo update --workspace --manifest-path client/src-tauri/Cargo.toml
 
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: client/package-lock.json
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
+
+      # Gradle itself and the Android build's downloads. Saved from main only.
+      - uses: gradle/actions/setup-gradle@v4
 
       - name: Build the Windows host
         run: cargo build --release --locked
@@ -93,21 +122,25 @@ jobs:
           npm ci
           npx tauri build
 
+      # Without the keystore (a push to main) the APK is signed with a
+      # throwaway debug key; it is only built to check that it builds.
       - name: Build the Android app
         shell: pwsh
         working-directory: client
         env:
-          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
-          OWNDESK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_B64: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEYSTORE_B64 || '' }}
+          OWNDESK_KEYSTORE_PASSWORD: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
         run: |
-          $keystore = Join-Path $env:RUNNER_TEMP 'owndesk-release.jks'
-          [IO.File]::WriteAllBytes($keystore, [Convert]::FromBase64String($env:ANDROID_KEYSTORE_B64))
-          $env:OWNDESK_KEYSTORE_FILE = $keystore
           $env:NDK_HOME = $env:ANDROID_NDK_LATEST_HOME
-          ./build-android.ps1
-          Remove-Item $keystore
+          if ($env:ANDROID_KEYSTORE_B64) {
+            $keystore = Join-Path $env:RUNNER_TEMP 'owndesk-release.jks'
+            [IO.File]::WriteAllBytes($keystore, [Convert]::FromBase64String($env:ANDROID_KEYSTORE_B64))
+            $env:OWNDESK_KEYSTORE_FILE = $keystore
+          }
+          try { ./build-android.ps1 } finally { if ($keystore) { Remove-Item $keystore } }
 
       - name: Collect and sign
+        if: github.ref_type == 'tag'
         shell: pwsh
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
@@ -121,6 +154,7 @@ jobs:
             "windows-x64=dist/OwnDesk_${env:VERSION}_x64.msi" "android-arm64=dist/OwnDesk_${env:VERSION}.apk"
 
       - name: Publish the release
+        if: github.ref_type == 'tag'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

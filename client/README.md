@@ -262,6 +262,12 @@ description with `tools/sign-update.mjs`, and attaches everything to the
 release. The APK is signed with your own keystore (not the debug key), so it
 installs cleanly and can be updated over.
 
+Every push to `main` runs the same build and tests without signing or
+publishing anything. That is the check that `main` still builds, and it is
+also what keeps releases quick: the compiled dependencies are cached from
+`main`, and a tag's build reuses them. (GitHub drops a cache nobody has used
+for a week, so the first build after a quiet spell is a slow one.)
+
 ## Before you publish a build
 
 - **App ID** `io.github.benmprojects.owndesk` (in `tauri.conf.json`); a fork
