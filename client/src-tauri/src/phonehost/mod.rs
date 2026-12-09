@@ -17,6 +17,8 @@
 pub mod audit;
 #[path = "../../../../src/auth.rs"]
 pub mod auth;
+#[path = "../../../../src/rendezvous.rs"]
+pub mod rendezvous;
 #[path = "../../../../src/store.rs"]
 pub mod store;
 #[path = "../../../../src/tls.rs"]

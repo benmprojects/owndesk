@@ -122,10 +122,13 @@ struct SessionRequest {
 async fn session(
     auth::Authed(device): auth::Authed,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
+    axum::Extension(route): axum::Extension<tls::Route>,
     axum::Json(request): axum::Json<SessionRequest>,
 ) -> Response {
     let owner = super::session::Owner { device_id: device.id, name: device.name, control: device.perms.control };
-    match super::session::create(request.offer, owner, peer.ip()).await {
+    // A viewer that came through the rendezvous server is on another network.
+    let ice = if route == tls::Route::Rendezvous { Some(super::rendezvous::ice_servers().await) } else { None };
+    match super::session::create(request.offer, owner, peer.ip(), ice).await {
         Ok(answer) => axum::Json(answer).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
     }

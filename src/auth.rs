@@ -127,7 +127,11 @@ pub struct PairRequest {
     public_key: String,
 }
 
-pub async fn pair(ConnectInfo(peer): ConnectInfo<SocketAddr>, Json(request): Json<PairRequest>) -> Response {
+pub async fn pair(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    axum::Extension(route): axum::Extension<super::tls::Route>,
+    Json(request): Json<PairRequest>,
+) -> Response {
     let ip = peer.ip();
     if let Some(locked) = check_locked(ip) {
         return locked;
@@ -157,12 +161,14 @@ pub async fn pair(ConnectInfo(peer): ConnectInfo<SocketAddr>, Json(request): Jso
     if let Err(e) = store::save_devices(&devices) {
         return (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response();
     }
-    audit::record(Event::Paired, &format!("paired \"{name}\" ({id}) from {ip} with {}", perms.describe()));
+    audit::record(Event::Paired, &format!("paired \"{name}\" ({id}) from {ip}{} with {}", route.note(), perms.describe()));
     Json(serde_json::json!({
         "device_id": id,
         "host": host_name(),
         "fingerprint": FINGERPRINT.get(),
         "perms": perms,
+        // How to reach this host away from its network, if it can be.
+        "rendezvous": super::rendezvous::for_devices(),
     }))
     .into_response()
 }
@@ -219,7 +225,11 @@ pub struct AuthRequest {
 /// Only one consent prompt at a time.
 static CONSENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-pub async fn sign_in(ConnectInfo(peer): ConnectInfo<SocketAddr>, Json(request): Json<AuthRequest>) -> Response {
+pub async fn sign_in(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    axum::Extension(route): axum::Extension<super::tls::Route>,
+    Json(request): Json<AuthRequest>,
+) -> Response {
     let ip = peer.ip();
     if let Some(locked) = check_locked(ip) {
         return locked;
@@ -266,8 +276,19 @@ pub async fn sign_in(ConnectInfo(peer): ConnectInfo<SocketAddr>, Json(request): 
         entry.last_ip = Some(ip.to_string());
         let _ = store::save_devices(&devices);
     }
-    audit::record(Event::SignedIn, &format!("\"{}\" ({}) from {ip} with {}", device.name, device.id, device.perms.describe()));
-    Json(serde_json::json!({ "token": token, "name": device.name, "perms": device.perms })).into_response()
+    audit::record(
+        Event::SignedIn,
+        &format!("\"{}\" ({}) from {ip}{} with {}", device.name, device.id, route.note(), device.perms.describe()),
+    );
+    Json(serde_json::json!({
+        "token": token,
+        "name": device.name,
+        "perms": device.perms,
+        // Paired devices learn (and keep up with) how to reach this host
+        // away from its network.
+        "rendezvous": super::rendezvous::for_devices(),
+    }))
+    .into_response()
 }
 
 // ── authenticated requests ──────────────────────────────────────────────────

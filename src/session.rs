@@ -24,7 +24,7 @@ use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
 use webrtc::media_stream::track_local::{TrackLocal, TrackLocalEvent};
 use webrtc::peer_connection::{
     MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
-    RTCConfigurationBuilder, RTCIceGatheringState, RTCPeerConnectionState, RTCSessionDescription,
+    RTCConfigurationBuilder, RTCIceGatheringState, RTCIceServer, RTCPeerConnectionState, RTCSessionDescription,
     Registry, register_default_interceptors,
 };
 use webrtc::runtime::{Runtime, default_runtime};
@@ -386,7 +386,15 @@ async fn start_sound(source: Source, device: &str) -> Result<(audio::Capture, mp
 }
 
 /// Answers a viewer's WebRTC offer and starts streaming `source` once connected.
-pub async fn create(source: Source, offer: RTCSessionDescription, owner: Owner) -> Result<RTCSessionDescription> {
+/// `ice` is empty for a viewer on the local network or Tailscale. For one that
+/// came through the rendezvous server it holds the STUN and TURN servers that
+/// find a path across the internet.
+pub async fn create(
+    source: Source,
+    offer: RTCSessionDescription,
+    owner: Owner,
+    ice: Vec<crate::rendezvous::IceServer>,
+) -> Result<RTCSessionDescription> {
     // Refuse early, before any network setup, if the device has too many open.
     {
         let key = source.key();
@@ -432,8 +440,11 @@ pub async fn create(source: Source, offer: RTCSessionDescription, owner: Owner) 
     // Last in the chain, so the built-in interceptors see all RTCP first.
     let registry = registry.with(Slot::from(14_000), KeyframeRequestForwarder::default());
 
-    // No STUN/TURN servers yet: this build is for viewers on the same network.
-    let config = RTCConfigurationBuilder::new().build();
+    let servers: Vec<RTCIceServer> = ice
+        .into_iter()
+        .map(|s| RTCIceServer { urls: s.urls, username: s.username, credential: s.credential, ..Default::default() })
+        .collect();
+    let config = RTCConfigurationBuilder::new().with_ice_servers(servers).build();
 
     let (gathered_tx, mut gathered_rx) = mpsc::channel::<()>(1);
     let (connected_tx, mut connected_rx) = mpsc::channel::<()>(1);

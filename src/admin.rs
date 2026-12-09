@@ -5,6 +5,7 @@
 //! owndesk devices
 //! owndesk revoke <device>
 //! owndesk set <device> control=on|off unattended=on|off clipboard=on|off files=on|off
+//! owndesk rendezvous [set <address> <key> | off]
 //! ```
 //!
 //! In an administrator terminal these manage the service (machine-wide data);
@@ -13,7 +14,7 @@
 use anyhow::{Result, bail};
 
 use crate::audit::{self, Event};
-use crate::{store, tls};
+use crate::{rendezvous, store, tls};
 
 fn scope() -> &'static str {
     if store::machine_wide() {
@@ -53,12 +54,17 @@ pub fn print_pairing(code: &str, perms: store::Perms, minutes: u64, port: u16, a
     let mut addresses: Vec<String> = address.into_iter().chain(lan).chain(tailscale).collect();
     addresses.dedup();
     let Some(first) = addresses.first().cloned() else { bail!("this PC has no network address to pair over") };
-    let url = pairing_url(&first, port, code, &fingerprint, &addresses[1..]);
+    // With a rendezvous server set, the device can also pair and connect from
+    // another network.
+    let url = pairing_url(&first, port, code, &fingerprint, &addresses[1..]) + &rendezvous::link_part();
     println!("{}", qr_text(&url));
     println!("  Scan with the OwnDesk app, or the phone's camera to pair in the browser.");
     println!("  Pairing code (single use, {minutes} minutes): {code}");
     println!("  The device will be allowed: {}", perms.describe());
     println!("  Addresses: {}", addresses.iter().map(|a| format!("{a}:{port}")).collect::<Vec<_>>().join(", "));
+    if let Some(server) = rendezvous::load() {
+        println!("  Away from this network: through {}", server.url);
+    }
     println!("  Link: {url}");
     Ok(())
 }
@@ -71,6 +77,7 @@ pub fn run(args: &[String]) -> Result<()> {
         "devices" => list(),
         "revoke" => revoke(rest),
         "set" => set(rest),
+        "rendezvous" => rendezvous_command(rest),
         _ => bail!("unknown command {command}"),
     }
 }
@@ -174,6 +181,55 @@ fn set(args: &[String]) -> Result<()> {
     audit::record(Event::Changed, &summary);
     println!("{summary}");
     Ok(())
+}
+
+/// `owndesk rendezvous`: shows, sets or removes the rendezvous server.
+fn rendezvous_command(args: &[String]) -> Result<()> {
+    match args.first().map(String::as_str) {
+        None | Some("status") => {
+            let Some(server) = rendezvous::load() else {
+                println!("No rendezvous server is set for {}.", scope());
+                println!("Devices reach this PC on the local network or over Tailscale only.");
+                println!();
+                println!("To use your own server (see the rendezvous folder's README):");
+                println!("  owndesk rendezvous set https://<your-worker>.workers.dev <server key>");
+                return Ok(());
+            };
+            println!("Rendezvous server for {}:", scope());
+            println!("  {}", server.url);
+            match rendezvous::saved_status() {
+                Some((rendezvous::Status::Connected, since)) => println!("  Connected ({}).", ago(since)),
+                Some((rendezvous::Status::Connecting, _)) => println!("  Connecting."),
+                Some((rendezvous::Status::Problem(why), since)) => println!("  Not connected ({}): {why}", ago(since)),
+                Some((rendezvous::Status::Off, _)) | None => println!("  Not connected yet (is OwnDesk running?)."),
+            }
+            Ok(())
+        }
+        Some("set") => {
+            let (Some(url), Some(key)) = (args.get(1), args.get(2)) else {
+                bail!("usage: owndesk rendezvous set https://<your-worker>.workers.dev <server key>")
+            };
+            let server = rendezvous::save(url, key)?;
+            audit::record(Event::Changed, &format!("rendezvous server set to {}", server.url));
+            println!("{} will now also be reachable through {}.", capital(scope()), server.url);
+            println!("It connects within a few seconds; check with `owndesk rendezvous`.");
+            println!("Paired devices pick this up the next time they connect on the local network");
+            println!("or Tailscale. New pairing codes include it.");
+            Ok(())
+        }
+        Some("off") => {
+            rendezvous::clear()?;
+            audit::record(Event::Changed, "rendezvous server removed");
+            println!("{} no longer uses a rendezvous server.", capital(scope()));
+            Ok(())
+        }
+        Some(other) => bail!("unknown option {other} (expected set <address> <key>, or off)"),
+    }
+}
+
+fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 #[cfg(test)]

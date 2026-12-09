@@ -3,6 +3,11 @@
 //! consulted, and any other certificate (an impostor on the network) fails the
 //! handshake. The handshake's signatures are still verified, so the host must
 //! hold the certificate's private key.
+//!
+//! The connection is normally TCP to one of the host's addresses. When the
+//! address is `RENDEZVOUS`, it is instead a tunnel through the host's
+//! rendezvous server: the same pinned TLS runs inside it, so the server
+//! carries only ciphertext and cannot stand in for the host.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +19,53 @@ use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signat
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use crate::phonehost::rendezvous;
 use crate::store;
+
+/// The "address" that means: through the host's rendezvous server.
+pub const RENDEZVOUS: &str = "rendezvous";
+
+/// Servers learned from a pairing link, by host fingerprint, for the pairing
+/// request itself (the host is not in the list yet).
+static FROM_LINKS: std::sync::Mutex<Vec<(String, String, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn remember_server(fingerprint: &str, url: &str, key: &str) {
+    let mut known = FROM_LINKS.lock().unwrap_or_else(|e| e.into_inner());
+    known.retain(|(f, _, _)| f != fingerprint);
+    known.push((fingerprint.to_string(), url.to_string(), key.to_string()));
+}
+
+/// The rendezvous server (address, key) for a host, if it has one.
+pub fn server_for(fingerprint: &str) -> Option<(String, String)> {
+    if let Some(saved) = store::find_host(fingerprint).ok().and_then(|h| h.rendezvous) {
+        if let Ok(key) = saved.key() {
+            return Some((saved.url, key));
+        }
+    }
+    let known = FROM_LINKS.lock().unwrap_or_else(|e| e.into_inner());
+    known.iter().find(|(f, _, _)| f == fingerprint).map(|(_, url, key)| (url.clone(), key.clone()))
+}
+
+trait Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Io for T {}
+
+/// Opens the byte stream TLS will run over: TCP, or a rendezvous tunnel.
+async fn open(address: &str, port: u16, fingerprint: &str) -> Result<Box<dyn Io>> {
+    if address == RENDEZVOUS {
+        let (url, key) = server_for(fingerprint).ok_or_else(|| anyhow!("no rendezvous server is known for it"))?;
+        return Ok(Box::new(rendezvous::connect_to_host(&url, &key, fingerprint).await?));
+    }
+    let tcp = match tokio::time::timeout(Duration::from_secs(4), tokio::net::TcpStream::connect((address, port))).await {
+        Err(_) => bail!("did not answer"),
+        // Android 17 refuses local-network connections until "Nearby devices" is allowed.
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            bail!("this device blocked the connection; allow \"Nearby devices\" for OwnDesk in Settings > Apps ({e})")
+        }
+        Ok(result) => result?,
+    };
+    tcp.set_nodelay(true)?;
+    Ok(Box::new(tcp))
+}
 
 #[derive(Debug)]
 struct Pinned {
@@ -116,14 +167,14 @@ pub async fn time_hello(address: &str, port: u16, fingerprint: &str) -> Result<(
     let ms = |since: std::time::Instant| since.elapsed().as_secs_f64() * 1000.0;
     let exchange = async {
         let started = std::time::Instant::now();
-        let tcp = tokio::net::TcpStream::connect((address, port)).await?;
-        tcp.set_nodelay(true)?;
+        let tcp = open(address, port, fingerprint).await?;
         let connected = ms(started);
         let handshake = std::time::Instant::now();
         let mut tls = connector.connect(ServerName::try_from("owndesk.invalid")?.to_owned(), tcp).await?;
         let shook = ms(handshake);
         let asked = std::time::Instant::now();
         tls.write_all(format!("GET /api/hello HTTP/1.1\r\nhost: {address}\r\nconnection: close\r\n\r\n").as_bytes()).await?;
+        tls.flush().await?;
         let mut first = [0u8; 1];
         tls.read_exact(&mut first).await?;
         let replied = ms(asked);
@@ -131,7 +182,9 @@ pub async fn time_hello(address: &str, port: u16, fingerprint: &str) -> Result<(
         let _ = tls.read_to_end(&mut rest).await;
         anyhow::Ok((connected, shook, replied))
     };
-    tokio::time::timeout(Duration::from_secs(5), exchange).await.map_err(|_| anyhow!("{address} did not answer"))?
+    // A tunnel takes a few round trips to set up before the timing starts.
+    let limit = Duration::from_secs(if address == RENDEZVOUS { 15 } else { 5 });
+    tokio::time::timeout(limit, exchange).await.map_err(|_| anyhow!("{address} did not answer"))?
 }
 
 /// One HTTPS request with a body of any kind (`content_type`, if any).
@@ -150,14 +203,7 @@ pub async fn request_raw(
     let connector = connector(fingerprint)?;
     let address = address.to_string();
     let exchange = async {
-        let tcp = match tokio::time::timeout(Duration::from_secs(4), tokio::net::TcpStream::connect((address.as_str(), port))).await {
-            Err(_) => bail!("did not answer"),
-            // Android 17 refuses local-network connections until "Nearby devices" is allowed.
-            Ok(Err(e)) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-                bail!("this device blocked the connection; allow \"Nearby devices\" for OwnDesk in Settings > Apps ({e})")
-            }
-            Ok(result) => result?,
-        };
+        let tcp = open(&address, port, fingerprint).await?;
         let mut tls = connector.connect(ServerName::try_from("owndesk.invalid")?.to_owned(), tcp).await?;
         let mut head = format!(
             "{method} {path} HTTP/1.1\r\nhost: {address}\r\ncontent-length: {}\r\nconnection: close\r\n",
@@ -247,5 +293,70 @@ mod tests {
         assert_eq!((status, body.as_slice()), (200, b"{}".as_slice()));
         let (status, body) = parse_response(b"HTTP/1.1 401 Unauthorized\r\ntransfer-encoding: chunked\r\n\r\n4\r\nsign\r\n0\r\n\r\n").unwrap();
         assert_eq!((status, body.as_slice()), (401, b"sign".as_slice()));
+    }
+
+    /// Pairs with, signs in to and queries a real host through a real
+    /// rendezvous server, never touching the host's own addresses. Needs both
+    /// running (see "Testing the rendezvous route" in client/README.md):
+    ///
+    ///   OWNDESK_TEST_LINK="https://…/#pair=…&fp=…&rv=…&rk=…" OWNDESK_CLIENT_DATA=<empty folder>
+    ///   cargo test -- --ignored through_a_rendezvous_server
+    #[tokio::test]
+    #[ignore]
+    async fn through_a_rendezvous_server() {
+        let link = store::parse_link(&std::env::var("OWNDESK_TEST_LINK").expect("set OWNDESK_TEST_LINK")).unwrap();
+        let (url, key) = link.rendezvous.clone().expect("the link has no rendezvous server (rv= and rk=)");
+        let server = store::Rendezvous::new(&url, &key).unwrap();
+        remember_server(&link.fingerprint, &server.url, &key);
+        let ask = |method: &'static str, path: &'static str, token: Option<String>, body: Option<serde_json::Value>| {
+            let fingerprint = link.fingerprint.clone();
+            async move {
+                request(RENDEZVOUS, 0, &fingerprint, method, path, token.as_deref(), body.as_ref(), Duration::from_secs(30)).await
+            }
+        };
+
+        // The host answers, and it is the host the link named.
+        let hello = ask("GET", "/api/hello", None, None).await.unwrap();
+        assert_eq!(hello.status, 200);
+        assert_eq!(hello.json().unwrap()["fingerprint"], link.fingerprint.as_str());
+
+        // Any other certificate fails the handshake, tunnel or not.
+        remember_server("someone-elses-fingerprint", &server.url, &key);
+        let wrong = request(RENDEZVOUS, 0, "someone-elses-fingerprint", "GET", "/api/hello", None, None, Duration::from_secs(15)).await;
+        assert!(wrong.is_err(), "a host that is not there must not answer");
+
+        // A wrong server key gets nowhere near the host.
+        remember_server(&link.fingerprint, &server.url, "not-the-key-0123456789");
+        let refused = ask("GET", "/api/hello", None, None).await.err().expect("a wrong server key must be refused");
+        assert!(format!("{refused:#}").contains("did not accept the server key"), "{refused:#}");
+        remember_server(&link.fingerprint, &server.url, &key);
+
+        // Pair, sign in and make a signed-in call, all through the tunnel.
+        let identity = store::Identity::load().unwrap();
+        let body = serde_json::json!({ "code": link.code, "name": "Rendezvous test", "public_key": store::b64(&identity.public_key()) });
+        let paired = ask("POST", "/api/pair", None, Some(body)).await.unwrap();
+        assert_eq!(paired.status, 200, "{}", paired.text());
+        assert_eq!(paired.json().unwrap()["rendezvous"]["url"], server.url.as_str());
+
+        let challenge = ask("GET", "/api/challenge", None, None).await.unwrap().json().unwrap();
+        let nonce = challenge["nonce"].as_str().unwrap();
+        let message = format!("owndesk-auth-v1\n{nonce}\n{}\n{}", link.fingerprint, identity.device_id());
+        let body = serde_json::json!({ "device_id": identity.device_id(), "nonce": nonce, "signature": store::b64(&identity.sign(message.as_bytes())) });
+        let signed_in = ask("POST", "/api/auth", None, Some(body)).await.unwrap();
+        assert_eq!(signed_in.status, 200, "{}", signed_in.text());
+        let token = signed_in.json().unwrap()["token"].as_str().unwrap().to_string();
+
+        assert_eq!(ask("GET", "/api/windows", None, None).await.unwrap().status, 401);
+        let windows = ask("GET", "/api/windows", Some(token.clone()), None).await.unwrap();
+        assert_eq!(windows.status, 200);
+        assert!(windows.json().unwrap().is_array());
+
+        // Several at once, each on a tunnel of its own.
+        let all = futures_util::future::join_all((0..6).map(|_| ask("GET", "/api/windows", Some(token.clone()), None))).await;
+        assert!(all.iter().all(|reply| reply.as_ref().is_ok_and(|r| r.status == 200)));
+
+        // The link check works through the tunnel too.
+        let (connect, tls, reply) = time_hello(RENDEZVOUS, 0, &link.fingerprint).await.unwrap();
+        println!("through the server: connect {connect:.0} ms, TLS {tls:.0} ms, reply {reply:.0} ms");
     }
 }

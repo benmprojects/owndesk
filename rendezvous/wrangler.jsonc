@@ -1,0 +1,14 @@
+// Deploy with `npx wrangler deploy` from this folder. See README.md.
+{
+  "name": "owndesk-rendezvous",
+  "main": "src/index.js",
+  "compatibility_date": "2025-10-01",
+  // Each host gets one small object that holds its WebSockets. SQLite-backed
+  // classes are the kind the Workers Free plan allows.
+  "durable_objects": {
+    "bindings": [{ "name": "HOSTS", "class_name": "HostRoom" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["HostRoom"] }],
+  // Nothing is logged: this server never needs to know who connected to what.
+  "observability": { "enabled": false }
+}

@@ -14,6 +14,7 @@ mod encoder;
 mod indicator;
 mod input;
 mod library;
+mod rendezvous;
 mod service;
 mod session;
 mod store;
@@ -430,7 +431,12 @@ pub async fn end_proxied(device: Option<&str>, except: Option<&str>) {
 }
 
 /// Hands a window session to the window helper and passes its answer back.
-async fn proxy_window_session(id: usize, offer: RTCSessionDescription, device: &store::Device) -> Response {
+async fn proxy_window_session(
+    id: usize,
+    offer: RTCSessionDescription,
+    device: &store::Device,
+    ice: Vec<rendezvous::IceServer>,
+) -> Response {
     let Some(key) = INTERNAL_KEY.get() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "app windows are not available on this host").into_response();
     };
@@ -443,7 +449,9 @@ async fn proxy_window_session(id: usize, offer: RTCSessionDescription, device: &
     }
     // One device at a time: this one's arrival ends any other's desktop sessions here.
     session::end_others(&device.id, "Another device connected to this PC.");
-    let request = serde_json::json!({ "id": id, "offer": offer, "name": device.name, "device": device.id, "control": device.perms.control });
+    let request = serde_json::json!({
+        "id": id, "offer": offer, "name": device.name, "device": device.id, "control": device.perms.control, "ice": ice,
+    });
     let body = match serde_json::to_vec(&request) {
         Ok(body) => body,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -555,19 +563,23 @@ struct SessionRequest {
 async fn start_session(
     auth::Authed(device): auth::Authed,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    axum::Extension(route): axum::Extension<tls::Route>,
     Json(request): Json<SessionRequest>,
 ) -> Response {
+    // A device that came through the rendezvous server is on another network:
+    // the video needs STUN to find a direct path, or the relay if there is none.
+    let ice = if route == tls::Route::Rendezvous { rendezvous::ice_servers().await } else { Vec::new() };
     // Under the service, an app window is streamed by the window helper.
     if mode() == Mode::Desktop && request.kind.as_deref() == Some("window") {
-        return proxy_window_session(request.id, request.offer, &device).await;
+        return proxy_window_session(request.id, request.offer, &device, ice).await;
     }
-    println!("session for \"{}\" from {}", device.name, peer.ip());
+    println!("session for \"{}\" from {}{}", device.name, peer.ip(), route.note());
     if mode() == Mode::Desktop {
         // One device at a time: end any other device's app windows too.
         end_proxied(None, Some(&device.id)).await;
     }
     let owner = session::Owner { device_id: device.id, name: device.name, control: device.perms.control, audit: true };
-    begin(request.id, request.offer, owner).await
+    begin(request.id, request.offer, owner, ice).await
 }
 
 #[derive(Deserialize)]
@@ -583,6 +595,9 @@ struct InternalSessionRequest {
     device: Option<String>,
     #[serde(default = "yes")]
     control: bool,
+    /// STUN and TURN servers, when the device came through the rendezvous server.
+    #[serde(default)]
+    ice: Vec<rendezvous::IceServer>,
 }
 
 fn yes() -> bool {
@@ -597,10 +612,10 @@ async fn start_session_internal(headers: HeaderMap, Json(request): Json<Internal
     let name = store::clean_name(request.name.as_deref().unwrap_or("A remote device"));
     let device_id = store::clean_name(request.device.as_deref().unwrap_or("internal"));
     let owner = session::Owner { device_id, name, control: request.control, audit: false };
-    begin(request.id, request.offer, owner).await
+    begin(request.id, request.offer, owner, request.ice).await
 }
 
-async fn begin(id: usize, offer: RTCSessionDescription, owner: session::Owner) -> Response {
+async fn begin(id: usize, offer: RTCSessionDescription, owner: session::Owner, ice: Vec<rendezvous::IceServer>) -> Response {
     let source = if mode() == Mode::Desktop {
         session::Source::Desktop(match id {
             0 => desktop::Screen::All,
@@ -618,7 +633,7 @@ async fn begin(id: usize, offer: RTCSessionDescription, owner: session::Owner) -
         input::restore_if_minimised(id);
         session::Source::Window(id)
     };
-    match session::create(source, offer, owner).await {
+    match session::create(source, offer, owner, ice).await {
         Ok(answer) => Json(answer).into_response(),
         Err(e) if e.is::<session::TooMany>() => (StatusCode::TOO_MANY_REQUESTS, e.to_string()).into_response(),
         Err(e) => {
@@ -768,7 +783,7 @@ fn main() -> anyhow::Result<()> {
             // Launched by the Service Control Manager.
             return service::run();
         }
-        Some("pair" | "devices" | "revoke" | "set") => return admin::run(&args),
+        Some("pair" | "devices" | "revoke" | "set" | "rendezvous") => return admin::run(&args),
         // For testing: `owndesk audio-test [pid]` captures 3 seconds of the
         // PC's sound (or one program's) and says how much came through.
         Some("audio-test") => {
@@ -813,10 +828,13 @@ owndesk pair [--unattended] [--view-only] [--minutes N] [--port P] [--address IP
 owndesk devices          list paired devices
 owndesk revoke <device>  remove a device (its session ends at once)
 owndesk set <device> unattended=on|off control=on|off clipboard=on|off files=on|off
+owndesk rendezvous       show whether this PC can be reached away from home
+owndesk rendezvous set <address> <key>   use your rendezvous server
+owndesk rendezvous off   stop using it
 owndesk install-service  install the service (administrator)
 owndesk uninstall-service
 
-In an administrator terminal, pair/devices/revoke/set manage the service;
+In an administrator terminal, pair/devices/revoke/set/rendezvous manage the service;
 otherwise they manage OwnDesk running as you.";
 
 async fn serve(args: Vec<String>) -> anyhow::Result<()> {
@@ -905,7 +923,10 @@ async fn serve(args: Vec<String>) -> anyhow::Result<()> {
         println!("  Host fingerprint: {}", identity.fingerprint_hex());
         let devices = store::load_devices();
         println!("  Paired devices: {}", devices.len());
-        println!("  Accepting connections from this network and Tailscale only.");
+        match rendezvous::load() {
+            Some(server) => println!("  Accepting connections from this network, Tailscale, and through {}.", server.url),
+            None => println!("  Accepting connections from this network and Tailscale only."),
+        }
         println!();
         // A fresh pairing code each start, so a new device can be added at once.
         let perms = store::Perms { control: true, clipboard: true, files: true, unattended: false };

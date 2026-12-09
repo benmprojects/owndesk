@@ -159,6 +159,38 @@ pub struct Host {
     /// The address that worked last, tried first next time.
     #[serde(default)]
     pub last_address: Option<String>,
+    /// The host's rendezvous server, for when no address answers (the device
+    /// is on another network). The host tells paired devices about it.
+    #[serde(default)]
+    pub rendezvous: Option<Rendezvous>,
+    /// "windows" or "android", as the host last said.
+    #[serde(default)]
+    pub os: Option<String>,
+}
+
+/// A rendezvous server and its key (sealed like this device's own key).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Rendezvous {
+    pub url: String,
+    /// Sealed, base64url.
+    key: String,
+}
+
+impl Rendezvous {
+    pub fn new(url: &str, key: &str) -> Result<Rendezvous> {
+        use crate::phonehost::rendezvous::{tidy_key, tidy_url};
+        Ok(Rendezvous { url: tidy_url(url)?, key: b64(&protect(tidy_key(key)?.as_bytes())?) })
+    }
+
+    pub fn key(&self) -> Result<String> {
+        let sealed = URL_SAFE_NO_PAD.decode(&self.key).map_err(|_| anyhow!("the saved server key is damaged"))?;
+        String::from_utf8(unprotect(&sealed)?).map_err(|_| anyhow!("the saved server key is damaged"))
+    }
+
+    /// From a host's reply (`{"url": …, "key": …}`); `None` if it has none.
+    pub fn from_reply(value: &serde_json::Value) -> Option<Rendezvous> {
+        Rendezvous::new(value["url"].as_str()?, value["key"].as_str()?).ok()
+    }
 }
 
 fn hosts_path() -> PathBuf {
@@ -219,9 +251,12 @@ pub struct PairingLink {
     pub host: String,
     pub addresses: Vec<String>,
     pub port: u16,
+    /// The host's rendezvous server and its key (`rv=` and `rk=`), if any.
+    pub rendezvous: Option<(String, String)>,
 }
 
-/// Parses `https://<address>:<port>/#pair=<code>&fp=<fp>&host=<name>&alt=<a>,<b>`.
+/// Parses `https://<address>:<port>/#pair=<code>&fp=<fp>&host=<name>&alt=<a>,<b>`
+/// (and `&rv=<server>&rk=<key>` when the host has a rendezvous server).
 /// Undoes %XX escapes (a phone's name in a pairing link may have spaces).
 fn percent_decode(text: &str) -> String {
     let bytes = text.as_bytes();
@@ -255,7 +290,15 @@ pub fn parse_link(text: &str) -> Result<PairingLink> {
         (addr.to_string(), port)
     };
     let port: u16 = port.parse().map_err(|_| anyhow!("bad port in the link"))?;
-    let mut link = PairingLink { code: String::new(), fingerprint: String::new(), host: String::new(), addresses: vec![address], port };
+    let mut link = PairingLink {
+        code: String::new(),
+        fingerprint: String::new(),
+        host: String::new(),
+        addresses: vec![address],
+        port,
+        rendezvous: None,
+    };
+    let (mut server, mut server_key) = (None, None);
     for pair in fragment.split('&') {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         match key {
@@ -263,9 +306,12 @@ pub fn parse_link(text: &str) -> Result<PairingLink> {
             "fp" => link.fingerprint = value.to_string(),
             "host" => link.host = percent_decode(value),
             "alt" => link.addresses.extend(value.split(',').filter(|a| !a.is_empty()).map(str::to_string)),
+            "rv" => server = Some(percent_decode(value)),
+            "rk" => server_key = Some(value.to_string()),
             _ => {}
         }
     }
+    link.rendezvous = server.zip(server_key);
     if link.code.is_empty() || link.fingerprint.is_empty() {
         return Err(anyhow!("the pairing link is missing its code or fingerprint"));
     }
@@ -292,8 +338,13 @@ mod tests {
                 host: "DESK-PC".into(),
                 addresses: vec!["192.168.1.20".into(), "100.1.2.3".into()],
                 port: 8094,
+                rendezvous: None,
             }
         );
+        let away = parse_link("https://192.168.1.20:8080/#pair=abc&fp=FP_1&host=PC&rv=rv.example.workers.dev&rk=0123456789abcdef").unwrap();
+        assert_eq!(away.rendezvous, Some(("rv.example.workers.dev".to_string(), "0123456789abcdef".to_string())));
+        // Half a server setting is no setting.
+        assert_eq!(parse_link("https://x:1/#pair=a&fp=b&rv=rv.example.com").unwrap().rendezvous, None);
         let v6 = parse_link("https://[fd7a::1]:8080/#pair=c&fp=f").unwrap();
         assert_eq!(v6.addresses, vec!["fd7a::1"]);
         assert_eq!(v6.host, "fd7a::1");

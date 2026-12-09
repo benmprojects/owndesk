@@ -29,6 +29,9 @@ png = "0.18"
 opus = "0.4"
 windows-core = "0.62"
 windows-capture = "2.0.1"
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+webpki-roots = "1.0.12"
+futures-util = "0.3.34"
 
 # Debug builds still have to keep up with 30 frames a second: the colour
 # conversion and the software encoder are far too slow unoptimised.

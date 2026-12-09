@@ -86,7 +86,27 @@ pub fn allowed_peer(ip: IpAddr) -> bool {
     }
 }
 
-/// Serves `app` over HTTPS on `listener` until the process ends.
+/// How a request reached the host: directly (local network or Tailscale), or
+/// through the rendezvous server. Every request carries one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    Direct,
+    Rendezvous,
+}
+
+impl Route {
+    /// For log lines: "" or " through the rendezvous server".
+    pub fn note(self) -> &'static str {
+        match self {
+            Route::Direct => "",
+            Route::Rendezvous => " through the rendezvous server",
+        }
+    }
+}
+
+/// Serves `app` over HTTPS on `listener` until the process ends. If a
+/// rendezvous server is set up, connections arriving through it are served
+/// the same way: same certificate, same sign-in, same permissions.
 pub async fn serve(listener: tokio::net::TcpListener, identity: &HostIdentity, app: Router) -> Result<()> {
     // ring has no post-quantum key exchange; fine for a pinned self-signed host.
     #[allow(deprecated)]
@@ -101,34 +121,52 @@ pub async fn serve(listener: tokio::net::TcpListener, identity: &HostIdentity, a
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
 
-    loop {
-        let (tcp, peer) = match listener.accept().await {
-            Ok(accepted) => accepted,
-            Err(e) => {
-                eprintln!("accept failed: {e}");
-                tokio::time::sleep(Duration::from_millis(100)).await;
+    let through_server = {
+        let (acceptor, app) = (acceptor.clone(), app.clone());
+        super::rendezvous::run(
+            identity.fingerprint.clone(),
+            Arc::new(move |tunnel, ip| {
+                tokio::spawn(connection(acceptor.clone(), app.clone(), tunnel, SocketAddr::new(ip, 0), Route::Rendezvous));
+            }),
+        )
+    };
+    let direct = async {
+        loop {
+            let (tcp, peer) = match listener.accept().await {
+                Ok(accepted) => accepted,
+                Err(e) => {
+                    eprintln!("accept failed: {e}");
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            };
+            if !allowed_peer(peer.ip()) {
+                super::audit::record(super::audit::Event::Refused, &format!("connection from {} dropped: not a local or Tailscale address", peer.ip()));
                 continue;
             }
-        };
-        if !allowed_peer(peer.ip()) {
-            super::audit::record(super::audit::Event::Refused, &format!("connection from {} dropped: not a local or Tailscale address", peer.ip()));
-            continue;
+            tokio::spawn(connection(acceptor.clone(), app.clone(), tcp, peer, Route::Direct));
         }
-        let acceptor = acceptor.clone();
-        let app = app.clone();
-        tokio::spawn(async move {
-            let Ok(Ok(tls)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await else {
-                return;
-            };
-            let service = hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
-                request.extensions_mut().insert(ConnectInfo::<SocketAddr>(peer));
-                tower::ServiceExt::oneshot(app.clone(), request)
-            });
-            let _ = hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(tls), service)
-                .await;
-        });
-    }
+    };
+    // Both run inside this future, so stopping it (the phone host being
+    // turned off) also drops the connection to the rendezvous server.
+    tokio::join!(through_server, direct);
+    Ok(())
+}
+
+/// One connection: the TLS handshake, then HTTP.
+async fn connection<S>(acceptor: tokio_rustls::TlsAcceptor, app: Router, stream: S, peer: SocketAddr, route: Route)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let Ok(Ok(tls)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream)).await else {
+        return;
+    };
+    let service = hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
+        request.extensions_mut().insert(ConnectInfo::<SocketAddr>(peer));
+        request.extensions_mut().insert(route);
+        tower::ServiceExt::oneshot(app.clone(), request)
+    });
+    let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(tls), service).await;
 }
 
 #[cfg(test)]

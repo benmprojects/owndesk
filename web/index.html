@@ -255,7 +255,8 @@
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></symbol>
-  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.4 4 5.6 4 9s-1.4 6.6-4 9c-2.6-2.4-4-5.6-4-9s1.4-6.6 4-9z"/></symbol>
+<symbol id="i-pulse" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
   <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></symbol>
   <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></symbol>
   <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M7.5 14h9"/></symbol>
@@ -500,6 +501,8 @@ function showWho(r) {
   chip(/phone|android|iphone/i.test(r.name) ? 'phone' : 'monitor', r.name);
   chip(r.perms.control ? 'pointer' : 'eye', r.perms.control ? 'Control' : 'View only');
   chip(r.perms.unattended ? 'unlock' : 'shield', r.perms.unattended ? 'Unattended' : 'The PC asks first');
+  // Reached through the rendezvous server: this device is on another network.
+  if (r.away) chip('globe', 'Away from its network');
 }
 
 function guessName() {
@@ -730,8 +733,13 @@ async function openAppWindow(w) {
 async function connect(w) {
   msg.textContent = 'Connecting…';
   try {
+    // Reached through the rendezvous server, the two devices are on different
+    // networks: the video needs STUN to find a direct path, or the relay when
+    // there is none. On the local network or Tailscale this is null.
+    let ice = null;
+    if (native) { try { ice = await native.invoke('ice_servers', { hostId: nativeHost }); } catch {} }
     // Events from a connection we have since replaced (switching screens) are ignored.
-    const me = new RTCPeerConnection();
+    const me = new RTCPeerConnection(ice ? { iceServers: ice.iceServers } : undefined);
     pc = me;
     pc.addTransceiver('video', { direction: 'recvonly' });
     pc.addTransceiver('audio', { direction: 'recvonly' });
@@ -1940,6 +1948,7 @@ async function sampleStream(conn) {
     const remote = report.get(pair.remoteCandidateId), local = report.get(pair.localCandidateId);
     out.remote = remote && (remote.address || remote.ip);
     out.remoteType = remote?.candidateType;
+    out.relayed = remote?.candidateType === 'relay' || local?.candidateType === 'relay';
     out.localNetwork = local?.networkType;
   }
   return out;
@@ -1957,7 +1966,7 @@ async function measureStream() {
   const frames = d('frames');
   return {
     title: current?.title || '', kind: current?.kind || 'window',
-    route: networkOf(b.remote), remote: b.remote || null, remoteType: b.remoteType || null, localNetwork: b.localNetwork || null,
+    route: networkOf(b.remote), remote: b.remote || null, remoteType: b.remoteType || null, relayed: Boolean(b.relayed), localNetwork: b.localNetwork || null,
     rttMs: b.rtt != null ? Math.round(b.rtt * 1000) : null,
     jitterMs: b.jitter != null ? Math.round(b.jitter * 1000) : null,
     lossPct: d('packets') + d('lost') > 0 ? Math.round(1000 * Math.max(0, d('lost')) / (d('packets') + Math.max(0, d('lost')))) / 10 : 0,
@@ -1975,7 +1984,7 @@ async function measureStream() {
 function describeStream(m) {
   const rows = [];
   const route = m.route ? NET_NAMES[m.route] : 'an unknown route';
-  rows.push(['Route', `Over ${route}${m.remote ? ` (${m.remote})` : ''}${m.remoteType === 'relay' ? ', through a relay' : ', directly'}.`, m.route === 'internet' ? 1 : 0]);
+  rows.push(['Route', `Over ${route}${m.remote ? ` (${m.remote})` : ''}${m.relayed || m.remoteType === 'relay' ? ', through a relay' : ', directly'}.`, m.route === 'internet' ? 1 : 0]);
   if (m.rttMs != null) {
     const level = m.rttMs <= 30 ? 0 : m.rttMs <= 80 ? 1 : 2;
     rows.push(['Delay', `${m.rttMs} ms there and back: ${['quick; the mouse and typing feel immediate', 'noticeable; typing may feel a little behind', 'slow; the mouse and typing will lag'][level]}.`, level]);
@@ -2011,9 +2020,10 @@ function describeStream(m) {
 }
 function describeHttps(h) {
   if (!h) return [];
-  if (h.connect_ms == null) return [['Connection', `The PC did not answer at ${h.address}.`, 2]];
+  if (h.connect_ms == null) return [['Connection', h.address === 'rendezvous' ? 'The PC did not answer through the rendezvous server.' : `The PC did not answer at ${h.address}.`, 2]];
   const level = h.connect_ms <= 30 ? 0 : h.connect_ms <= 80 ? 1 : 2;
-  return [['Connection', `To ${h.address} over ${NET_NAMES[h.network] || h.network}: connecting takes ${h.connect_ms} ms, the secure handshake ${h.tls_ms} ms, and the PC answers in ${h.reply_ms} ms.` +
+  const where = h.address === 'rendezvous' ? 'Through the rendezvous server' : `To ${h.address} over ${NET_NAMES[h.network] || h.network}`;
+  return [['Connection', `${where}: connecting takes ${h.connect_ms} ms, the secure handshake ${h.tls_ms} ms, and the PC answers in ${h.reply_ms} ms.` +
     (h.failures ? ` ${h.failures} of 5 tries failed.` : ''), h.failures ? 2 : level]];
 }
 function verdictOf(rows) {

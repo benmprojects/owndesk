@@ -2,6 +2,9 @@
 //! link, and the shared viewer page. All traffic to a host goes through the
 //! commands here, over HTTPS pinned to the host's certificate fingerprint; the
 //! page itself never talks to a host except for the WebRTC media.
+//!
+//! A host is reached at one of its addresses (local network or Tailscale), or,
+//! when none answers and the host has one, through its rendezvous server.
 
 #[cfg(desktop)]
 mod appwindow;
@@ -58,11 +61,89 @@ fn err0(e: anyhow::Error) -> String {
     fail(0, format!("{e:#}").replace("unexpected error: ", ""))
 }
 
-/// Addresses to try for a host: the one that worked last, then the rest.
+/// Addresses to try for a host: the one that worked last, then the rest, and
+/// last of all its rendezvous server (for when this device is on another
+/// network).
 fn addresses(host: &Host) -> Vec<String> {
-    let mut list: Vec<String> = host.last_address.iter().cloned().collect();
+    let mut list: Vec<String> = host.last_address.iter().filter(|a| a.as_str() != net::RENDEZVOUS).cloned().collect();
     list.extend(host.addresses.iter().filter(|a| Some(*a) != host.last_address.as_ref()).cloned());
+    if host.rendezvous.is_some() {
+        list.push(net::RENDEZVOUS.to_string());
+    }
     list
+}
+
+/// The address to use: whichever answers "are you there" first. A direct
+/// address is preferred, so the rendezvous server wins only if no direct one
+/// has answered a moment after it did. On failure, why each one failed.
+async fn best_address(host: &Host) -> Result<String, String> {
+    let mut tries = tokio::task::JoinSet::new();
+    for address in addresses(host) {
+        let (fingerprint, port) = (host.id.clone(), host.port);
+        tries.spawn(async move {
+            let reply = net::request(&address, port, &fingerprint, "GET", "/api/hello", None, None, Duration::from_secs(12)).await;
+            let outcome = match reply {
+                Ok(r) if r.status == 200 => Ok(()),
+                Ok(r) => Err(format!("answered {}", r.status)),
+                Err(e) => Err(format!("{e:#}").replace("unexpected error: ", "")),
+            };
+            (address, outcome)
+        });
+    }
+    let mut through_server = None;
+    let mut errors: Vec<String> = Vec::new();
+    let grace = tokio::time::sleep(Duration::from_secs(3600));
+    tokio::pin!(grace);
+    loop {
+        tokio::select! {
+            joined = tries.join_next() => match joined {
+                None => break,
+                Some(Ok((address, Ok(())))) if address != net::RENDEZVOUS => return Ok(address),
+                Some(Ok((address, Ok(())))) => {
+                    through_server = Some(address);
+                    grace.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(1200));
+                }
+                Some(Ok((address, Err(why)))) => errors.push(format!("{address}: {why}")),
+                Some(Err(_)) => {}
+            },
+            _ = &mut grace => break,
+        }
+    }
+    through_server.ok_or_else(|| if errors.is_empty() { "no address to try".to_string() } else { errors.join("; ") })
+}
+
+/// One GET to a host's rendezvous server (an ordinary HTTPS site).
+fn server_get(fingerprint: &str, path: &str) -> anyhow::Result<Value> {
+    let (url, key) = net::server_for(fingerprint).ok_or_else(|| anyhow::anyhow!("no rendezvous server is known for it"))?;
+    let reply = ureq::get(&format!("{url}{path}"))
+        .set("authorization", &format!("Bearer {key}"))
+        .timeout(Duration::from_secs(6))
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(401, _) => anyhow::anyhow!("the rendezvous server did not accept the server key"),
+            ureq::Error::Status(code, _) => anyhow::anyhow!("the rendezvous server answered {code}"),
+            e => anyhow::anyhow!("could not reach the rendezvous server: {e}"),
+        })?;
+    Ok(serde_json::from_str(&reply.into_string()?)?)
+}
+
+/// Whether a host is connected to its rendezvous server. Asked at most once a
+/// minute per host: the machine list refreshes far more often than that.
+async fn server_online(fingerprint: &str) -> bool {
+    static SEEN: Mutex<Option<HashMap<String, (std::time::Instant, bool)>>> = Mutex::new(None);
+    if let Some((when, online)) = SEEN.lock().unwrap().as_ref().and_then(|m| m.get(fingerprint)).copied() {
+        if when.elapsed() < Duration::from_secs(60) {
+            return online;
+        }
+    }
+    let id = fingerprint.to_string();
+    let online = tauri::async_runtime::spawn_blocking(move || server_get(&id, &format!("/v1/status/{id}")))
+        .await
+        .ok()
+        .and_then(|reply| reply.ok())
+        .is_some_and(|reply| reply["online"] == true);
+    SEEN.lock().unwrap().get_or_insert_with(HashMap::new).insert(fingerprint.to_string(), (std::time::Instant::now(), online));
+    online
 }
 
 #[derive(Serialize)]
@@ -74,6 +155,8 @@ struct HostView {
     device_name: String,
     perms: store::Perms,
     last_connected: Option<u64>,
+    /// The host's rendezvous server (its address only, never the key).
+    rendezvous: Option<String>,
 }
 
 impl From<Host> for HostView {
@@ -86,6 +169,7 @@ impl From<Host> for HostView {
             device_name: h.device_name,
             perms: h.perms,
             last_connected: h.last_connected,
+            rendezvous: h.rendezvous.map(|r| r.url),
         }
     }
 }
@@ -98,12 +182,14 @@ fn list_hosts() -> Vec<HostView> {
 }
 
 /// Whether a host is reachable, and at which address. Every address is tried
-/// at once; the first that proves it is the right PC wins.
+/// at once; the first that proves it is the right PC wins. If none answers
+/// (this device is on another network), the host's rendezvous server is asked
+/// whether the host is connected to it.
 #[tauri::command]
 async fn probe(host_id: String) -> Result<Value, String> {
     let host = store::find_host(&host_id).map_err(err0)?;
     let mut tries = tokio::task::JoinSet::new();
-    for address in addresses(&host) {
+    for address in addresses(&host).into_iter().filter(|a| a != net::RENDEZVOUS) {
         let (fingerprint, port) = (host.id.clone(), host.port);
         tries.spawn(async move {
             let reply = net::request(&address, port, &fingerprint, "GET", "/api/hello", None, None, Duration::from_secs(4)).await;
@@ -115,8 +201,15 @@ async fn probe(host_id: String) -> Result<Value, String> {
         if let Some(hello) = hello {
             // "android" for a phone host; older hosts don't say (a PC).
             let os = hello["os"].as_str().unwrap_or("windows").to_string();
+            if host.os.as_deref() != Some(os.as_str()) {
+                let _ = store::update_host(&host.id, |h| h.os = Some(os.clone()));
+            }
             return Ok(json!({ "online": true, "address": address, "os": os }));
         }
+    }
+    if host.rendezvous.is_some() && server_online(&host.id).await {
+        let os = host.os.unwrap_or_else(|| "windows".into());
+        return Ok(json!({ "online": true, "address": net::RENDEZVOUS, "os": os, "away": true }));
     }
     Ok(json!({ "online": false }))
 }
@@ -149,9 +242,16 @@ async fn pair(link: String, device_name: String) -> Result<HostView, String> {
     let device_name: String = device_name.chars().filter(|c| !c.is_control()).take(48).collect::<String>().trim().to_string();
     let device_name = if device_name.is_empty() { store::device_name() } else { device_name };
     let body = json!({ "code": link.code, "name": device_name, "public_key": store::b64(&identity.public_key()) });
+    // A host with a rendezvous server can be paired from another network.
+    let from_link = link.rendezvous.as_ref().and_then(|(url, key)| store::Rendezvous::new(url, key).ok());
+    let mut routes = link.addresses.clone();
+    if let Some(server) = &from_link {
+        net::remember_server(&link.fingerprint, &server.url, &server.key().map_err(err0)?);
+        routes.push(net::RENDEZVOUS.to_string());
+    }
     // Report every address's failure, not just the last one's.
     let mut errors: Vec<String> = Vec::new();
-    for address in &link.addresses {
+    for address in &routes {
         match net::request(address, link.port, &link.fingerprint, "POST", "/api/pair", None, Some(&body), Duration::from_secs(10)).await {
             Ok(reply) if reply.status == 200 => {
                 let data = reply.json().map_err(err0)?;
@@ -165,7 +265,10 @@ async fn pair(link: String, device_name: String) -> Result<HostView, String> {
                     perms,
                     paired: store::now_secs(),
                     last_connected: None,
-                    last_address: Some(address.clone()),
+                    last_address: (address != net::RENDEZVOUS).then(|| address.clone()),
+                    // The host's own word on its server wins over the link's.
+                    rendezvous: data.get("rendezvous").and_then(store::Rendezvous::from_reply).or(from_link),
+                    os: None,
                 };
                 let mut hosts = store::load_hosts();
                 hosts.retain(|h| h.id != host.id);
@@ -187,7 +290,15 @@ async fn pair(link: String, device_name: String) -> Result<HostView, String> {
 async fn sign_in_to(host: &Host) -> Result<Value, String> {
     let identity = Identity::load().map_err(err0)?;
     let mut last_error = fail(0, format!("{} is not reachable", host.name));
-    for address in addresses(host) {
+    // Start with the address that answers now; with several addresses and the
+    // host away, trying them one after another would take a long time.
+    let mut order = addresses(host);
+    if order.len() > 1 {
+        let best = best_address(host).await.map_err(|why| fail(0, format!("{} is not reachable ({why})", host.name)))?;
+        order.retain(|a| a != &best);
+        order.insert(0, best);
+    }
+    for address in order {
         let challenge = match net::request(&address, host.port, &host.id, "GET", "/api/challenge", None, None, Duration::from_secs(6)).await {
             Ok(reply) if reply.status == 200 => reply.json().map_err(err0)?,
             Ok(reply) => return Err(fail(reply.status, reply.text())),
@@ -210,12 +321,20 @@ async fn sign_in_to(host: &Host) -> Result<Value, String> {
         let token = data["token"].as_str().unwrap_or_default().to_string();
         set_session(&host.id, Some((token, address.clone())));
         let perms: store::Perms = serde_json::from_value(data["perms"].clone()).unwrap_or_default();
+        let away = address == net::RENDEZVOUS;
         let _ = store::update_host(&host.id, |h| {
-            h.last_address = Some(address.clone());
+            if !away {
+                h.last_address = Some(address.clone());
+            }
             h.last_connected = Some(store::now_secs());
             h.perms = perms;
+            // A host that knows about rendezvous servers says whether it has
+            // one (null if not); an older host says nothing, and nothing changes.
+            if let Some(server) = data.get("rendezvous") {
+                h.rendezvous = store::Rendezvous::from_reply(server);
+            }
         });
-        return Ok(json!({ "name": data["name"], "perms": data["perms"], "host": host.name }));
+        return Ok(json!({ "name": data["name"], "perms": data["perms"], "host": host.name, "away": away }));
     }
     Err(last_error)
 }
@@ -249,6 +368,22 @@ async fn host_request(host_id: String, method: String, path: String, body: Optio
         }
     }
     Err(fail(401, "the PC would not accept this device"))
+}
+
+/// STUN and TURN servers for the video, when the host was reached through its
+/// rendezvous server (the two devices are on different networks). `null` when
+/// connected directly: the local network and Tailscale need none.
+#[tauri::command]
+async fn ice_servers(host_id: String) -> Result<Value, String> {
+    if !session(&host_id).is_some_and(|(_, address)| address == net::RENDEZVOUS) {
+        return Ok(Value::Null);
+    }
+    let asked = tauri::async_runtime::spawn_blocking(move || server_get(&host_id, "/v1/ice")).await;
+    Ok(match asked {
+        Ok(Ok(servers)) if servers["iceServers"].is_array() => servers,
+        // Without the server's list, STUN alone still finds most direct paths.
+        _ => json!({ "iceServers": [{ "urls": ["stun:stun.cloudflare.com:3478"] }], "relay": false }),
+    })
 }
 
 #[tauri::command]
@@ -320,6 +455,7 @@ pub fn run() {
         pair,
         sign_in,
         host_request,
+        ice_servers,
         rename_host,
         forget_host,
         decode_qr,
@@ -364,6 +500,7 @@ pub fn run() {
         pair,
         sign_in,
         host_request,
+        ice_servers,
         rename_host,
         forget_host,
         decode_qr,

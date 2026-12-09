@@ -27,7 +27,7 @@ use webrtc::media_stream::MediaStreamTrack;
 use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
 use webrtc::media_stream::track_local::{TrackLocal, TrackLocalEvent};
 use webrtc::peer_connection::{
-    MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
+    MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceServer,
     RTCIceGatheringState, RTCPeerConnectionState, RTCSessionDescription, Registry, register_default_interceptors,
 };
 use webrtc::runtime::{Runtime, default_runtime};
@@ -270,7 +270,22 @@ fn address_towards(peer: std::net::IpAddr) -> Option<std::net::IpAddr> {
 /// `peer` is the viewer's address: video is offered only on the network that
 /// reaches it. (A phone has several at once, Wi-Fi, a VPN and mobile data, and
 /// answering on another one than the viewer chose stalls the connection.)
-pub async fn create(offer: RTCSessionDescription, owner: Owner, peer: std::net::IpAddr) -> Result<RTCSessionDescription> {
+///
+/// `ice` is set for a viewer that came through the rendezvous server: the STUN
+/// and TURN servers that find a path across the internet. Video is then
+/// offered on the phone's main internet connection.
+pub async fn create(
+    offer: RTCSessionDescription,
+    owner: Owner,
+    peer: std::net::IpAddr,
+    ice: Option<Vec<super::rendezvous::IceServer>>,
+) -> Result<RTCSessionDescription> {
+    let towards = if ice.is_some() { std::net::IpAddr::from([1, 1, 1, 1]) } else { peer };
+    let servers: Vec<RTCIceServer> = ice
+        .unwrap_or_default()
+        .into_iter()
+        .map(|s| RTCIceServer { urls: s.urls, username: s.username, credential: s.credential, ..Default::default() })
+        .collect();
     let video = video_codec();
     let mut media_engine = MediaEngine::default();
     media_engine.register_codec(video.clone(), RtpCodecKind::Video)?;
@@ -291,12 +306,12 @@ pub async fn create(offer: RTCSessionDescription, owner: Owner, peer: std::net::
     });
 
     let peer = PeerConnectionBuilder::new()
-        .with_configuration(RTCConfigurationBuilder::new().build())
+        .with_configuration(RTCConfigurationBuilder::new().with_ice_servers(servers).build())
         .with_media_engine(media_engine)
         .with_interceptor_registry(registry)
         .with_handler(handler)
         .with_runtime(runtime())
-        .with_udp_addrs(vec![match address_towards(peer) {
+        .with_udp_addrs(vec![match address_towards(towards) {
             Some(std::net::IpAddr::V4(ip)) => format!("{ip}:0"),
             Some(std::net::IpAddr::V6(ip)) => format!("[{ip}]:0"),
             None => "0.0.0.0:0".to_string(),

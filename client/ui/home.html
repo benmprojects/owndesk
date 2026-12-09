@@ -146,7 +146,7 @@ async function render() {
     const name = document.createElement('b'); name.textContent = h.name;
     const meta = document.createElement('div'); meta.className = 'meta';
     meta.append(
-      !s ? chip('Checking', 'wait') : s.online ? chip(`Online · ${s.address}`, 'good') : chip('Offline', 'bad'),
+      !s ? chip('Checking', 'wait') : s.online ? chip(s.away ? 'Online · away from its network' : `Online · ${s.address}`, 'good') : chip('Offline', 'bad'),
       h.perms.control ? chip('Control', '', 'pointer') : chip('View only', '', 'eye'),
       h.perms.unattended ? chip('Unattended', '', 'unlock') : chip('The PC asks first', '', 'shield'),
     );
