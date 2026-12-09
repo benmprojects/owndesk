@@ -1,0 +1,119 @@
+# Builds and publishes a release when a version tag is pushed:
+#
+#     git tag v0.2.0
+#     git push origin v0.2.0
+#
+# It builds the Windows host, the Windows app (MSI) and the Android app (APK),
+# signs the update description, and attaches everything to a GitHub release.
+# Installed apps find it from there (client/src-tauri/src/update.rs).
+#
+# Secrets it needs (tools/setup-release.ps1 walks through making them):
+#   UPDATE_SIGNING_KEY         the private key from tools/update-key.mjs
+#   ANDROID_KEYSTORE_B64       the Android signing keystore, base64
+#   ANDROID_KEYSTORE_PASSWORD  its password (the key's alias is "owndesk")
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      # The repository's own setting points at Visual Studio Community's CMake.
+      CMAKE: cmake
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version from the tag
+        shell: pwsh
+        run: |
+          $version = '${{ github.ref_name }}'.TrimStart('v')
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "The tag must look like v1.2.3 (got ${{ github.ref_name }})." }
+          "VERSION=$version" | Add-Content $env:GITHUB_ENV
+          # The apps and the host take their version from these files.
+          $conf = 'client/src-tauri/tauri.conf.json'
+          (Get-Content $conf -Raw) -replace '"version":\s*"[^"]+"', "`"version`": `"$version`"" | Set-Content $conf -NoNewline
+          foreach ($toml in 'Cargo.toml', 'client/src-tauri/Cargo.toml') {
+            $text = Get-Content $toml -Raw
+            $text = [regex]::new('(?m)^version\s*=\s*"[^"]+"').Replace($text, "version = `"$version`"", 1)
+            Set-Content $toml $text -NoNewline
+          }
+
+      - name: Check the secrets are there
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          foreach ($name in 'UPDATE_SIGNING_KEY', 'ANDROID_KEYSTORE_B64', 'ANDROID_KEYSTORE_PASSWORD') {
+            if (-not (Get-Item "env:$name" -ErrorAction SilentlyContinue).Value) { throw "The $name secret is not set. See tools/setup-release.ps1." }
+          }
+          if (-not (Get-Content client/src-tauri/update-key.txt -Raw).Trim()) { throw 'client/src-tauri/update-key.txt is empty. See tools/setup-release.ps1.' }
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Build the Windows host
+        run: cargo build --release --locked
+
+      - name: Test
+        shell: pwsh
+        run: |
+          cargo test --release --locked
+          cargo test --release --manifest-path client/src-tauri/Cargo.toml
+
+      - name: Build the Windows app
+        working-directory: client
+        run: |
+          npm ci
+          npx tauri build
+
+      - name: Build the Android app
+        shell: pwsh
+        working-directory: client
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          OWNDESK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          $keystore = Join-Path $env:RUNNER_TEMP 'owndesk-release.jks'
+          [IO.File]::WriteAllBytes($keystore, [Convert]::FromBase64String($env:ANDROID_KEYSTORE_B64))
+          $env:OWNDESK_KEYSTORE_FILE = $keystore
+          $env:NDK_HOME = $env:ANDROID_NDK_LATEST_HOME
+          ./build-android.ps1
+          Remove-Item $keystore
+
+      - name: Collect and sign
+        shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          RELEASE_NOTES: OwnDesk ${{ github.ref_name }}
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item (Get-ChildItem client/src-tauri/target/release/bundle/msi/*.msi | Select-Object -First 1) "dist/OwnDesk_${env:VERSION}_x64.msi"
+          Copy-Item client/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "dist/OwnDesk_${env:VERSION}.apk"
+          Compress-Archive -Path target/release/owndesk.exe, deploy-service.ps1, README.md, REMOTE-UNLOCK.md, LICENSE, NOTICE -DestinationPath "dist/OwnDesk-host_${env:VERSION}_x64.zip"
+          node tools/sign-update.mjs $env:VERSION dist "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}" `
+            "windows-x64=dist/OwnDesk_${env:VERSION}_x64.msi" "android-arm64=dist/OwnDesk_${env:VERSION}.apk"
+
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create '${{ github.ref_name }}' (Get-ChildItem dist | ForEach-Object FullName) --title "OwnDesk $env:VERSION" --generate-notes

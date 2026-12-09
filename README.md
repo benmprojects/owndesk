@@ -3,8 +3,9 @@
 Use your own Windows PC's apps from your phone or laptop: one app at a time
 in its own window, or the whole desktop. OwnDesk runs on your PC and talks to
 your devices directly, over your local network or [Tailscale](https://tailscale.com).
-There is no cloud service and no account, and nothing goes through anyone
-else's servers.
+There is no cloud service and no account, and your screens, input and files
+never go through anyone else's servers. (The app checks GitHub for its own
+updates; you can turn that off.)
 
 - **One app, not the whole screen.** Each app opens in its own window on a
   Windows laptop, with its own taskbar button, and resizing it resizes the

@@ -175,3 +175,15 @@ button.on { background:var(--accent-soft); border-color:transparent; color:var(-
 .note .row { margin-top:8px; }
 #pairmsg { color:var(--bad); font-size:14px; margin-top:10px; }
 #pairmsg:empty { display:none; }
+
+/* ── updates ───────────────────────────────────────────────────────────────── */
+.upbox { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:14px 16px; margin-bottom:18px; border-color:var(--accent); }
+.upbox .grow { flex:1; min-width:200px; }
+.upbox b { display:block; font-weight:600; }
+.upbox span { color:var(--dim); font-size:13px; }
+.upbox .meter { flex-basis:100%; height:5px; background:var(--subtle); border-radius:3px; overflow:hidden; }
+.upbox .meter i { display:block; height:100%; width:0; background:var(--accent); border-radius:3px; transition:width .2s; }
+.foot { display:flex; align-items:center; gap:6px 12px; flex-wrap:wrap; margin-top:28px; color:var(--faint); font-size:13px; }
+.foot button { font-size:13px; padding:6px 10px; }
+.foot .auto { display:inline-flex; align-items:center; gap:6px; margin:0; color:var(--dim); font-weight:400; cursor:pointer; }
+.foot .auto input { width:16px; height:16px; margin:0; accent-color:var(--accent-fill); }

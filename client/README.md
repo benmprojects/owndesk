@@ -130,7 +130,10 @@ Android sets the limits:
   screen), and only what apps play: apps can opt out, and calls never
   included. Allow it once under **This phone > Phone sound**.
 - **Staying on.** While the host is on, a notification says so, with a Stop
-  button. Allow OwnDesk to run unrestricted in the background (This phone >
+  button. It is the quietest Android allows for a foreground service: lowest
+  importance, no status-bar icon, and not on the lock screen; it sits at the
+  bottom of the shade. Android requires some notification, and it is also the
+  one visible sign to whoever holds the phone that it can be controlled. Allow OwnDesk to run unrestricted in the background (This phone >
   Run in the background). After the phone restarts, Android starts the
   Accessibility service again and it brings the host back.
 
@@ -215,14 +218,59 @@ Prerequisites: Android Studio (for its Java), the SDK, NDK 30 under
   emulator's ARM translation has no AES instructions. That is an emulator
   limit, not a bug in the app.
 
+## Updates
+
+The app updates itself from the project's GitHub releases
+(`src-tauri/src/update.rs`). Each release carries an `update.json` listing the
+version and one file per platform with its SHA-256, and an `update.json.sig`
+signed with the project's Ed25519 key. The matching public key is compiled in
+(`src-tauri/update-key.txt`), so only a release signed with that key is ever
+offered or installed, whatever server answers, and the download is checked
+against the signed SHA-256 before it runs. Windows runs the new MSI (which
+asks for administrator approval); Android hands the APK to the system
+installer (which asks first). The machine list shows the version, checks once
+a day unless turned off, and offers an update when one is newer.
+
+A build with an empty `update-key.txt` has no updater (it just shows its
+version), so a fork works without setting anything up.
+
+## Releasing (GitHub Actions)
+
+Releases are built and signed by `.github/workflows/release.yml` when a
+`v1.2.3` tag is pushed. One-time setup, from the repository root with the `gh`
+CLI signed in:
+
+```powershell
+pwsh tools/setup-release.ps1
+```
+
+That makes the update signing key (its public half goes in
+`update-key.txt`, which you commit) and an Android release keystore, and puts
+three secrets in the repository: `UPDATE_SIGNING_KEY`, `ANDROID_KEYSTORE_B64`
+and `ANDROID_KEYSTORE_PASSWORD`. Keep the private keys it leaves somewhere
+safe and offline, then delete them from the PC. Whoever holds the update key
+can publish updates every installed copy will accept; if it is lost, those
+copies can't be updated by this route again. Then:
+
+```powershell
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The workflow builds the Windows host, the MSI and the APK, signs the update
+description with `tools/sign-update.mjs`, and attaches everything to the
+release. The APK is signed with your own keystore (not the debug key), so it
+installs cleanly and can be updated over.
+
 ## Before you publish a build
 
 - **App ID** `io.github.benmprojects.owndesk` (in `tauri.conf.json`); a fork
   should use its own.
 - **Icon:** `icon-source.png`, drawn by `make-icon.py` (see its header for
   regenerating every size, including Android's adaptive icon).
-- **Code signing:** the MSI and APK are unsigned, so Windows SmartScreen and
-  Android warn when they are installed by hand.
+- **Signing:** set up the keys as under Releasing. Built by hand without them,
+  the MSI and APK are unsigned (Windows SmartScreen and Android warn), and the
+  APK is signed with this PC's debug key.
 
 ## Not yet
 

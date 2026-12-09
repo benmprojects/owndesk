@@ -1,0 +1,375 @@
+//! Updates, from the project's GitHub releases.
+//!
+//! Each release carries `update.json` (the version, release notes, and one
+//! file per platform with its SHA-256) and `update.json.sig`, an Ed25519
+//! signature of that file made when the release was built. The matching
+//! public key is compiled into the app (`update-key.txt`), so only a release
+//! signed with the project's key is ever offered or installed, whatever
+//! server answers. The download is checked against the signed SHA-256 before
+//! it is run.
+//!
+//! Windows runs the new installer (Windows asks for administrator approval).
+//! Android hands the new APK to the system installer, which asks first.
+//!
+//! A build without a key (an empty `update-key.txt`) has no updater.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tauri::{AppHandle, Emitter};
+
+/// Where the latest release's files are.
+const RELEASES: &str = "https://github.com/benmprojects/owndesk/releases/latest/download";
+/// The release signing key's public half (base64 of the 32 bytes), or empty.
+const KEY: &str = include_str!("../update-key.txt");
+
+#[cfg(windows)]
+const PLATFORM: &str = "windows-x64";
+#[cfg(target_os = "android")]
+const PLATFORM: &str = "android-arm64";
+#[cfg(not(any(windows, target_os = "android")))]
+const PLATFORM: &str = "none";
+
+/// The manifest and its signature are small; a file is an installer.
+const MAX_MANIFEST: u64 = 256 << 10;
+const MAX_FILE: u64 = 512 << 20;
+
+#[derive(Deserialize, Clone, Debug)]
+struct File {
+    url: String,
+    /// Lowercase hex.
+    sha256: String,
+    size: u64,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+struct Manifest {
+    version: String,
+    #[serde(default)]
+    notes: String,
+    files: HashMap<String, File>,
+}
+
+fn public_key() -> Option<Vec<u8>> {
+    let key = base64::engine::general_purpose::STANDARD.decode(KEY.trim()).ok()?;
+    (key.len() == 32).then_some(key)
+}
+
+fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
+    let reply = ureq::get(url).timeout(std::time::Duration::from_secs(30)).call().map_err(|e| match e {
+        ureq::Error::Status(404, _) => anyhow!("there is no release to update from yet"),
+        ureq::Error::Status(code, _) => anyhow!("the update server answered {code}"),
+        other => anyhow!("could not reach the update server: {other}"),
+    })?;
+    let mut body = Vec::new();
+    reply.into_reader().take(limit + 1).read_to_end(&mut body)?;
+    if body.len() as u64 > limit {
+        bail!("the update server sent too much");
+    }
+    Ok(body)
+}
+
+/// The latest release's manifest, if it is signed with `key`.
+fn manifest(base: &str, key: &[u8]) -> Result<Manifest> {
+    let text = fetch(&format!("{base}/update.json"), MAX_MANIFEST)?;
+    let signature = fetch(&format!("{base}/update.json.sig"), 1024)?;
+    let signature = base64::engine::general_purpose::STANDARD
+        .decode(String::from_utf8_lossy(&signature).trim())
+        .map_err(|_| anyhow!("the update's signature is unreadable"))?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
+        .verify(&text, &signature)
+        .map_err(|_| anyhow!("the update is not signed with OwnDesk's key, so it was refused"))?;
+    serde_json::from_slice(&text).context("the update's description is malformed")
+}
+
+/// "1.4.0" as numbers, for comparing. Anything after a `-` or `+` is ignored.
+fn numbers(version: &str) -> Vec<u64> {
+    version
+        .trim()
+        .trim_start_matches('v')
+        .split(['-', '+'])
+        .next()
+        .unwrap_or("")
+        .split('.')
+        .map(|part| part.parse().unwrap_or(0))
+        .collect()
+}
+
+fn newer(offered: &str, current: &str) -> bool {
+    let (mut a, mut b) = (numbers(offered), numbers(current));
+    let len = a.len().max(b.len());
+    a.resize(len, 0);
+    b.resize(len, 0);
+    a > b
+}
+
+/// Downloads `file` to `to`, and keeps it only if it is the signed file.
+fn download(file: &File, to: &Path, mut progress: impl FnMut(u64, u64)) -> Result<()> {
+    if file.size > MAX_FILE {
+        bail!("the update is unexpectedly large");
+    }
+    let reply = ureq::get(&file.url).call().map_err(|e| anyhow!("could not download the update: {e}"))?;
+    let mut reader = reply.into_reader().take(file.size + 1);
+    let part = to.with_extension("part");
+    let mut out = std::fs::File::create(&part).with_context(|| format!("could not write {}", part.display()))?;
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = vec![0u8; 64 << 10];
+    let mut done = 0u64;
+    loop {
+        let n = reader.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+        out.write_all(&buffer[..n])?;
+        done += n as u64;
+        progress(done.min(file.size), file.size);
+    }
+    out.sync_all().ok();
+    drop(out);
+    let digest: String = hash.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    if done != file.size || !digest.eq_ignore_ascii_case(file.sha256.trim()) {
+        let _ = std::fs::remove_file(&part);
+        bail!("the download does not match the signed update, so it was thrown away");
+    }
+    let _ = std::fs::remove_file(to);
+    std::fs::rename(&part, to).context("could not keep the downloaded update")?;
+    Ok(())
+}
+
+fn err(e: anyhow::Error) -> String {
+    format!("{e:#}")
+}
+
+/// The app's version and whether this build can update, without asking anyone.
+#[tauri::command]
+pub fn update_version() -> Value {
+    json!({ "current": env!("CARGO_PKG_VERSION"), "configured": public_key().is_some() })
+}
+
+/// What the app shows: its version, and the update on offer if there is one.
+#[tauri::command]
+pub async fn update_check() -> Result<Value, String> {
+    let current = env!("CARGO_PKG_VERSION");
+    let Some(key) = public_key() else {
+        return Ok(json!({ "current": current, "configured": false }));
+    };
+    let latest = tauri::async_runtime::spawn_blocking(move || manifest(RELEASES, &key))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(err)?;
+    let file = latest.files.get(PLATFORM);
+    let available = newer(&latest.version, current) && file.is_some();
+    Ok(json!({
+        "current": current,
+        "configured": true,
+        "latest": latest.version,
+        "available": available,
+        "notes": latest.notes,
+        "size": file.map(|f| f.size),
+    }))
+}
+
+fn updates_dir(app: &AppHandle) -> PathBuf {
+    use tauri::Manager;
+    // Android's installer can only be handed a file from the app's cache.
+    let base = if cfg!(target_os = "android") { app.path().app_cache_dir().ok() } else { None };
+    let dir = base.unwrap_or_else(std::env::temp_dir).join("owndesk-update");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+/// Downloads the update, checks it, and starts installing it. On Windows the
+/// app closes so the installer can replace it.
+#[tauri::command]
+pub async fn update_install(app: AppHandle) -> Result<Value, String> {
+    let key = public_key().ok_or("this build has no updater")?;
+    let dir = updates_dir(&app);
+    let events = app.clone();
+    let (version, path) = tauri::async_runtime::spawn_blocking(move || -> Result<(String, PathBuf)> {
+        // Ask again rather than trust what the page was told.
+        let latest = manifest(RELEASES, &key)?;
+        if !newer(&latest.version, env!("CARGO_PKG_VERSION")) {
+            bail!("OwnDesk is already up to date");
+        }
+        let file = latest.files.get(PLATFORM).ok_or_else(|| anyhow!("this release has no build for this device"))?;
+        if !file.url.starts_with("https://") {
+            bail!("the update's address is not secure");
+        }
+        let name = if cfg!(windows) { format!("OwnDesk_{}.msi", latest.version) } else { format!("OwnDesk_{}.apk", latest.version) };
+        let path = dir.join(name);
+        let mut last = 0u64;
+        download(file, &path, |done, total| {
+            // A progress event every 1% or so.
+            if done == total || done - last > total / 100 {
+                last = done;
+                let _ = events.emit("update-progress", json!({ "done": done, "total": total }));
+            }
+        })?;
+        Ok((latest.version, path))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(err)?;
+    install(&app, &path).map_err(err)?;
+    Ok(json!({ "version": version }))
+}
+
+#[cfg(windows)]
+fn install(app: &AppHandle, installer: &Path) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // Install, then open the app again. The installer asks for administrator
+    // approval itself; this app closes so its files can be replaced.
+    let again = std::env::current_exe()?;
+    std::process::Command::new("cmd")
+        .raw_arg(format!(
+            "/C \"msiexec /i \"{}\" /passive /norestart && start \"\" \"{}\"\"",
+            installer.display(),
+            again.display()
+        ))
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .context("could not start the installer")?;
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        app.exit(0);
+    });
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
+fn install(_app: &AppHandle, installer: &Path) -> Result<()> {
+    match crate::keystore::install_apk(&installer.display().to_string())?.as_str() {
+        "allow" => bail!("Allow OwnDesk to install updates in the settings page that just opened, then choose Update again."),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "android")))]
+fn install(_app: &AppHandle, _installer: &Path) -> Result<()> {
+    bail!("updates are not available on this platform")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+
+    #[test]
+    fn versions_compare_as_numbers() {
+        assert!(newer("0.10.0", "0.9.9"));
+        assert!(newer("v1.0.0", "0.99.0"));
+        assert!(newer("0.2", "0.1.9"));
+        assert!(!newer("0.1.0", "0.1.0"));
+        assert!(!newer("0.1.0", "0.2.0"));
+        assert!(!newer("0.2.0-beta", "0.2.0"));
+    }
+
+    /// A stand-in for the release page: serves the given files once each or more.
+    fn serve(files: Vec<(&'static str, Vec<u8>)>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut line = String::new();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let _ = reader.read_line(&mut line);
+                let path = line.split(' ').nth(1).unwrap_or("").to_string();
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) <= 2 {
+                        break;
+                    }
+                }
+                match files.iter().find(|(name, _)| path == format!("/{name}")) {
+                    Some((_, body)) => {
+                        let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+                        let _ = stream.write_all(body);
+                    }
+                    None => {
+                        let _ = write!(stream, "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+                    }
+                }
+            }
+        });
+        base
+    }
+
+    fn key_pair() -> (ring::signature::Ed25519KeyPair, Vec<u8>) {
+        use ring::signature::KeyPair;
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let public = pair.public_key().as_ref().to_vec();
+        (pair, public)
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn a_signed_release_is_accepted_and_downloaded() {
+        let (pair, public) = key_pair();
+        let installer = vec![7u8; 300_000];
+        let files_base = serve(vec![("app.msi", installer.clone())]);
+        let text = json!({
+            "version": "9.9.9",
+            "notes": "Test release",
+            "files": { "windows-x64": { "url": format!("{files_base}/app.msi"), "sha256": sha256_hex(&installer), "size": installer.len() } },
+        })
+        .to_string()
+        .into_bytes();
+        let signature = base64::engine::general_purpose::STANDARD.encode(pair.sign(&text).as_ref()).into_bytes();
+        let base = serve(vec![("update.json", text), ("update.json.sig", signature)]);
+
+        let latest = manifest(&base, &public).expect("a correctly signed manifest");
+        assert_eq!(latest.version, "9.9.9");
+        assert!(newer(&latest.version, env!("CARGO_PKG_VERSION")));
+
+        let to = std::env::temp_dir().join(format!("owndesk-update-test-{}.msi", std::process::id()));
+        let mut last = (0, 0);
+        download(&latest.files["windows-x64"], &to, |done, total| last = (done, total)).expect("the signed file");
+        assert_eq!(std::fs::read(&to).unwrap(), installer);
+        assert_eq!(last, (300_000, 300_000));
+        let _ = std::fs::remove_file(&to);
+    }
+
+    #[test]
+    fn a_release_signed_by_someone_else_is_refused() {
+        let (pair, _) = key_pair();
+        let (_, other_public) = key_pair();
+        let text = br#"{"version":"9.9.9","files":{}}"#.to_vec();
+        let signature = base64::engine::general_purpose::STANDARD.encode(pair.sign(&text).as_ref()).into_bytes();
+        let base = serve(vec![("update.json", text), ("update.json.sig", signature)]);
+        let refused = manifest(&base, &other_public).unwrap_err().to_string();
+        assert!(refused.contains("not signed with OwnDesk's key"), "{refused}");
+    }
+
+    #[test]
+    fn a_changed_manifest_or_file_is_refused() {
+        let (pair, public) = key_pair();
+        let text = br#"{"version":"9.9.9","files":{}}"#.to_vec();
+        let signature = base64::engine::general_purpose::STANDARD.encode(pair.sign(&text).as_ref()).into_bytes();
+        let tampered = br#"{"version":"9.9.8","files":{}}"#.to_vec();
+        let base = serve(vec![("update.json", tampered), ("update.json.sig", signature)]);
+        assert!(manifest(&base, &public).is_err());
+
+        let real = vec![1u8; 5000];
+        let swapped = vec![2u8; 5000];
+        let files = serve(vec![("app.apk", swapped)]);
+        let file = File { url: format!("{files}/app.apk"), sha256: sha256_hex(&real), size: 5000 };
+        let to = std::env::temp_dir().join(format!("owndesk-update-test-tampered-{}.apk", std::process::id()));
+        let refused = download(&file, &to, |_, _| {}).unwrap_err().to_string();
+        assert!(refused.contains("does not match"), "{refused}");
+        assert!(!to.exists());
+    }
+}

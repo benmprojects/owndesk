@@ -16,6 +16,7 @@ mod net;
 mod phonehost;
 mod store;
 mod transfer;
+mod update;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -348,7 +349,10 @@ pub fn run() {
         phonehost::server::phone_battery_ask,
         phonehost::server::phone_state,
         phonehost::server::phone_open_settings,
-        phonehost::server::phone_ask_sound
+        phonehost::server::phone_ask_sound,
+        update::update_version,
+        update::update_check,
+        update::update_install
     ]);
     #[cfg(mobile)]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -384,7 +388,10 @@ pub fn run() {
         phonehost::server::phone_battery_ask,
         phonehost::server::phone_state,
         phonehost::server::phone_open_settings,
-        phonehost::server::phone_ask_sound
+        phonehost::server::phone_ask_sound,
+        update::update_version,
+        update::update_check,
+        update::update_install
     ]);
     builder
         .run(tauri::generate_context!())

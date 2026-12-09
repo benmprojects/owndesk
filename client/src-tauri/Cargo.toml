@@ -39,6 +39,8 @@ rtc = { version = "0.21.2", default-features = false }
 async-trait = "0.1"
 bytes = "1"
 rand = "0.10"
+# The updater: plain HTTPS to the release page (update.rs).
+ureq = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_EventLog"] }

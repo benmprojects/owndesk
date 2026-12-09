@@ -31,6 +31,13 @@
     <button id="addbtn" class="primary"><svg class="i"><use href="#i-plus"/></svg>Add a PC</button>
   </header>
 
+  <div id="upbox" class="card upbox" hidden>
+    <div class="grow"><b id="uptitle"></b><span id="upnotes"></span></div>
+    <button id="upgo" class="primary">Update</button>
+    <button id="uplater" class="ghost">Later</button>
+    <div class="meter" id="upmeter" hidden><i></i></div>
+  </div>
+
   <div class="heading" id="hostshead" hidden><h2>Your PCs</h2><span id="count"></span></div>
   <div id="hosts"></div>
 
@@ -67,6 +74,13 @@
     </div>
     <div id="msg"></div>
   </section>
+
+  <footer class="foot" id="foot" hidden>
+    <span id="ver"></span>
+    <button id="upcheck" class="ghost">Check for updates</button>
+    <label class="auto"><input type="checkbox" id="upauto" autocomplete="off">Check daily</label>
+    <span id="upmsg"></span>
+  </footer>
 </main>
 
 <script>
@@ -303,6 +317,57 @@ if (phone) {
       : 'Off. Tap to set it up.';
   }).catch(() => {});
 }
+
+// ── updates ──────────────────────────────────────────────────────────────────
+// A signed release on the project's GitHub page; see update.rs. Checking is
+// one request to GitHub: on request, and once a day unless turned off here.
+const UP_AUTO = 'owndesk.updates', UP_LAST = 'owndesk.updates.last';
+const upMsg = text => { $('upmsg').textContent = text; };
+async function checkUpdates(asked) {
+  if (asked) upMsg('Checking…');
+  let u;
+  try { u = await invoke('update_check'); } catch (e) { if (asked) upMsg(why(e)); return; }
+  $('ver').textContent = `OwnDesk ${u.current}`;
+  $('foot').hidden = false;
+  if (!u.configured) {
+    $('upcheck').hidden = true; $('upauto').parentElement.hidden = true;
+    upMsg('This build has no updater.');
+    return;
+  }
+  try { localStorage.setItem(UP_LAST, String(Date.now())); } catch {}
+  if (!u.available) { if (asked) upMsg(`You have the latest version.`); return; }
+  upMsg('');
+  $('uptitle').textContent = `OwnDesk ${u.latest} is available`;
+  const mb = u.size ? ` · ${(u.size / 1048576).toFixed(1)} MB` : '';
+  $('upnotes').textContent = `${(u.notes || '').split('\n')[0].slice(0, 160)}${mb}`;
+  $('upbox').hidden = false;
+}
+$('upcheck').onclick = () => checkUpdates(true);
+$('uplater').onclick = () => { $('upbox').hidden = true; };
+$('upgo').onclick = async () => {
+  $('upgo').disabled = true; $('uplater').hidden = true; $('upmeter').hidden = false;
+  $('upnotes').textContent = 'Downloading…';
+  try {
+    await invoke('update_install');
+    $('upnotes').textContent = phone ? 'Android is asking to install the update.' : 'Installing. Windows will ask for administrator approval, then OwnDesk reopens.';
+  } catch (e) {
+    $('upnotes').textContent = why(e);
+    $('uplater').hidden = false;
+  }
+  $('upgo').disabled = false; $('upmeter').hidden = true;
+};
+window.__TAURI__.event.listen('update-progress', e => {
+  const { done, total } = e.payload;
+  $('upmeter').firstElementChild.style.width = `${Math.round(100 * done / Math.max(1, total))}%`;
+  $('upnotes').textContent = `Downloading… ${(done / 1048576).toFixed(1)} of ${(total / 1048576).toFixed(1)} MB`;
+});
+let upAuto = true, upLast = 0;
+try { upAuto = localStorage.getItem(UP_AUTO) !== 'off'; upLast = Number(localStorage.getItem(UP_LAST)) || 0; } catch {}
+$('upauto').checked = upAuto;
+$('upauto').onchange = () => { try { localStorage.setItem(UP_AUTO, $('upauto').checked ? 'on' : 'off'); } catch {} };
+// Always show the version; ask GitHub only when it's time.
+if (upAuto && Date.now() - upLast > 86400000) checkUpdates(false);
+else invoke('update_version').then(v => { $('ver').textContent = `OwnDesk ${v.current}`; $('foot').hidden = false; if (!v.configured) { $('upcheck').hidden = true; $('upauto').parentElement.hidden = true; upMsg('This build has no updater.'); } }).catch(() => {});
 
 render().then(probeAll);
 setInterval(probeAll, 20000);

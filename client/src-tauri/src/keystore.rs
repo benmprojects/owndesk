@@ -121,3 +121,9 @@ pub fn phone_state() -> Result<String> {
 pub fn ask_sound() -> Result<String> {
     ask("askSound", String::new())
 }
+
+/// Hands a downloaded update to Android's installer. Answers "allow" if the
+/// person first has to let OwnDesk install apps (the settings page opens).
+pub fn install_apk(path: &str) -> Result<String> {
+    ask("installApk", path.to_string())
+}

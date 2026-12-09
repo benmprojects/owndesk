@@ -14,6 +14,13 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// Release builds are signed with the project's key when one is given
+// (OWNDESK_KEYSTORE_FILE and OWNDESK_KEYSTORE_PASSWORD, set by the release
+// workflow). Without one they are signed with this computer's Android debug
+// key: fine for testing, but Android will not install such a build over a
+// properly signed one, or the other way round.
+val releaseKeystore: String? = System.getenv("OWNDESK_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+
 android {
     compileSdk = 37
     namespace = "io.github.benmprojects.owndesk"
@@ -24,6 +31,16 @@ android {
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+    }
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("OWNDESK_KEYSTORE_PASSWORD")
+                keyAlias = "owndesk"
+                keyPassword = System.getenv("OWNDESK_KEYSTORE_PASSWORD")
+            }
+        }
     }
     buildTypes {
         getByName("debug") {
@@ -39,9 +56,7 @@ android {
             }
         }
         getByName("release") {
-            // TEST BUILDS ONLY: signed with this PC's Android debug key. For a
-            // release, create your own key and use it here.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
             optimization {
                enable = true
             }

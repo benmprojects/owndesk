@@ -55,8 +55,14 @@ class HostService : Service() {
     private fun channel(context: Context) {
       val manager = context.getSystemService(NotificationManager::class.java)
       if (manager.getNotificationChannel(CHANNEL) != null) return
-      val channel = NotificationChannel(CHANNEL, "This phone can be controlled", NotificationManager.IMPORTANCE_LOW)
-      channel.description = "Shown while other paired devices can connect to this phone."
+      // As quiet as Android allows for a foreground service: no status-bar
+      // icon, no sound or peek, and it sits collapsed at the bottom of the
+      // shade. Android will not let the host run without some notification.
+      val channel = NotificationChannel(CHANNEL, "This phone can be controlled", NotificationManager.IMPORTANCE_MIN)
+      channel.description = "Shown while other paired devices can connect to this phone. Android requires it; turn it down further here."
+      channel.setShowBadge(false)
+      channel.enableLights(false)
+      channel.enableVibration(false)
       manager.createNotificationChannel(channel)
     }
 
@@ -80,6 +86,8 @@ class HostService : Service() {
         .setContentIntent(open)
         .setOngoing(true)
         .setCategory(Notification.CATEGORY_SERVICE)
+        .setVisibility(Notification.VISIBILITY_SECRET) // not on the lock screen
+        .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_DEFERRED)
         .addAction(Notification.Action.Builder(null, "Stop", stop).build())
         .build()
     }

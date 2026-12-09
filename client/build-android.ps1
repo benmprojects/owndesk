@@ -6,10 +6,14 @@
 param([switch]$Emulator, [switch]$Debug)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-$env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
-$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
-$ndk = Get-ChildItem "$env:ANDROID_HOME\ndk" -Directory | Sort-Object Name | Select-Object -Last 1
-$env:NDK_HOME = $ndk.FullName
+# Use what is already set (a build server sets these); otherwise Android
+# Studio's Java and the SDK in its usual place, with the newest NDK there.
+if (-not $env:JAVA_HOME) { $env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr' }
+if (-not $env:ANDROID_HOME) { $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk" }
+if (-not $env:NDK_HOME) {
+    $ndk = Get-ChildItem "$env:ANDROID_HOME\ndk" -Directory | Sort-Object Name | Select-Object -Last 1
+    $env:NDK_HOME = $ndk.FullName
+}
 
 if (-not (Test-Path 'src-tauri\gen\android')) { npx tauri android init --ci }
 
@@ -28,7 +32,7 @@ $xml = Get-Content $manifest -Raw
 $internet = '<uses-permission android:name="android.permission.INTERNET" />'
 foreach ($permission in 'ACCESS_LOCAL_NETWORK', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE',
                         'FOREGROUND_SERVICE_MEDIA_PROJECTION', 'FOREGROUND_SERVICE_MICROPHONE',
-                        'RECORD_AUDIO', 'POST_NOTIFICATIONS',
+                        'RECORD_AUDIO', 'POST_NOTIFICATIONS', 'REQUEST_INSTALL_PACKAGES',
                         'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS') {
     $line = "<uses-permission android:name=`"android.permission.$permission`" />"
     if (-not $xml.Contains($line)) { $xml = $xml.Replace($internet, "$internet`n    $line") }
