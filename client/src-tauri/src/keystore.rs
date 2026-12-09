@@ -127,3 +127,8 @@ pub fn ask_sound() -> Result<String> {
 pub fn install_apk(path: &str) -> Result<String> {
     ask("installApk", path.to_string())
 }
+
+/// Android's API level (30 is Android 11).
+pub fn sdk() -> Result<u32> {
+    ask("sdk", String::new())?.trim().parse().map_err(|_| anyhow!("unknown Android version"))
+}

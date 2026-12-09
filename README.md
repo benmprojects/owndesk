@@ -1,11 +1,23 @@
 # OwnDesk
 
-Use your own Windows PC's apps from your phone or laptop: one app at a time
-in its own window, or the whole desktop. OwnDesk runs on your PC and talks to
-your devices directly, over your local network or [Tailscale](https://tailscale.com).
-There is no cloud service and no account, and your screens, input and files
-never go through anyone else's servers. (The app checks GitHub for its own
-updates; you can turn that off.)
+Use your own Windows PC's apps from your Android phone or another PC: one
+app at a time in its own window, or the whole desktop. And the other way
+round: see and control your Android phone from your PC. OwnDesk runs on your
+own devices and they talk to each other directly, over your local network or
+[Tailscale](https://tailscale.com). There is no cloud service and no account,
+and your screens, input and files never go through anyone else's servers.
+(The app checks GitHub for its own updates; you can turn that off.)
+
+| | Windows | Android |
+|---|---|---|
+| **Be controlled** (host) | Yes: a service, including the lock screen | Yes: in the app, **This phone** |
+| **Control another device** (app) | Yes: MSI | Yes: APK |
+
+Any modern browser can also view a host, without installing anything.
+
+**Download:** the Windows app (`.msi`), the Android app (`.apk`) and the
+Windows host (`.zip`) are on the
+[Releases](https://github.com/benmprojects/owndesk/releases) page.
 
 - **One app, not the whole screen.** Each app opens in its own window on a
   Windows laptop, with its own taskbar button, and resizing it resizes the
@@ -23,11 +35,13 @@ updates; you can turn that off.)
   lost packets, frame rate, picture quality) and keeps a history per PC.
 - **Your Android phone as a host too:** turn on **This phone** in the app and
   your other devices can see and control the phone, unlock it with its PIN
-  typed live from the other device, send it files and text, and hear it. See
-  [client/README.md](client/README.md#this-phone-the-phone-as-a-host).
+  typed live from the other device, send it files and text, and hear it.
+  See [Android](#android) below.
+- **Updates itself** from signed releases on this page.
 
-The host runs on Windows 10 (2004 or later) and Windows 11. The app runs on
-Windows and Android, and on Android it can be a host as well.
+The Windows host runs on Windows 10 (2004 or later) and Windows 11. The
+Android app needs Android 7 or later to control a PC; being controlled needs
+Android 11 or later, and black-screen mode Android 14 or later.
 
 > OwnDesk is young software. It has been used on a small number of PCs and
 > phones. Read the security notes below before installing it on PCs that
@@ -56,6 +70,12 @@ Windows and Android, and on Android it can be a host as well.
   certificate.
 - **Passwords:** OwnDesk never stores or replays them. At the lock screen you
   type your own password, live.
+- **A phone as a host** follows the same rules: its own certificate, paired
+  devices with their own permissions, an Allow / Deny prompt on the phone for
+  devices without unattended access, a notification for as long as it can be
+  controlled, and a log of every pairing, sign-in and session in the app.
+- **Updates** are accepted only if they are signed with the project's key,
+  which is compiled into the app.
 
 See [REMOTE-UNLOCK.md](REMOTE-UNLOCK.md) for how the service reaches the lock
 screen.
@@ -86,11 +106,65 @@ Managing devices (administrator PowerShell):
 Without the service, `owndesk.exe` run as yourself streams app windows (not
 the lock screen) until you close it.
 
-## The app (phone and laptop)
+## The app (Windows and Android)
 
 The app is in [client/](client/): a Tauri 2 app for Windows (MSI) and Android
-(APK). See [client/README.md](client/README.md) to build it. Open it, choose
-**Add a PC**, and scan the QR code the PC shows.
+(APK). Get it from [Releases](https://github.com/benmprojects/owndesk/releases)
+or see [client/README.md](client/README.md) to build it. Open it, choose
+**Add a PC**, and scan the QR code the PC shows (or paste its link).
+
+## Android
+
+### Install
+
+Download the `.apk` from
+[Releases](https://github.com/benmprojects/owndesk/releases) on the phone and
+open it. Android asks you to allow installs from your browser or file app the
+first time. The app is not on Google Play.
+
+On Android 17 and later, allow **Nearby devices** when the app asks: Android
+blocks connections to devices on your own network without it.
+
+### Use your PC from the phone
+
+Choose **Add a PC** and scan the QR code the PC shows. You get a window
+switcher at the top, a dock with touch modes (scroll, trackpad, direct touch),
+the keyboard, right-click, sound, clipboard and files, and **Fit to phone**,
+which reshapes the PC app to the phone's screen and puts it back afterwards.
+
+### Control the phone from your PC (This phone)
+
+1. In the app, open **This phone** and choose **Turn on**. A notification
+   shows for as long as it is on, with a Stop button.
+2. Turn on OwnDesk's **Accessibility** service (**This phone > Screen and
+   touch**). Because the app is installed from outside Google Play, Android
+   13 and later first need **Settings > Apps > OwnDesk > ⋮ > Allow restricted
+   settings**.
+3. Choose **Show pairing code**, tick what the other device may do (control,
+   unattended, clipboard, files), and scan the code with OwnDesk on the other
+   device (**Add a PC**), or open its link in a browser there.
+
+What you get, and what Android limits:
+
+- **Picture:** about one frame a second with no prompt at all. **Smooth**
+  switches to 30 frames a second after Android's own screen-sharing prompt,
+  until the phone next locks (Android ends screen sharing on lock).
+- **Control:** click to tap, drag to swipe, wheel to scroll, right-click for
+  Back, and buttons for Back, Home, Recents and Notifications. Typing goes
+  into the focused text field.
+- **Unlock:** the lock screen is hidden from every capture, so **Unlock**
+  gives you a PIN pad. Each key is pressed on the phone's own PIN entry as
+  you press it; the PIN is never stored.
+- **Black screen:** covers the phone's own screen in black while you control
+  it. The picture is then about one frame a second.
+- **Sound** (with Smooth), and **text and files to the phone** (files land in
+  Downloads). Android does not let a background app read the clipboard, so
+  nothing comes back that way.
+- **Reach:** the same network, or Tailscale on both devices. In Tailscale on
+  the phone, leave **Block incoming connections** off.
+
+Details, and how it works, are in
+[client/README.md](client/README.md#this-phone-the-phone-as-a-host).
 
 ## Build
 
@@ -123,9 +197,12 @@ path if yours is elsewhere.
 
 ## Limits
 
-- The host is Windows only.
-- Viewers must reach the PC directly: same network, or Tailscale. There is no
-  relay server.
+- Hosts are Windows PCs and Android phones. There is no host or app for
+  macOS, Linux or iOS (a browser can view from them).
+- Devices must reach each other directly: same network, or Tailscale. There
+  is no relay server.
+- A phone's picture is about one frame a second unless Smooth is on, and its
+  lock screen can't be shown (Android's rules).
 - An app window's own title bar is part of the picture, so it shows twice.
 - Store (UWP) apps belong to a Windows helper process, so "just this app's
   sound" may not capture them.

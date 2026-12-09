@@ -61,6 +61,14 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      # The version above changed each crate's own entry in its lock file.
+      # Bring those entries up to date (dependencies stay exactly as locked).
+      - name: Refresh the lock files for this version
+        shell: pwsh
+        run: |
+          cargo update --workspace
+          cargo update --workspace --manifest-path client/src-tauri/Cargo.toml
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22

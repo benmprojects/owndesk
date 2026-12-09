@@ -78,7 +78,9 @@ class HostService : Service() {
         Intent(context, HostService::class.java).setAction(STOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
       )
-      return Notification.Builder(context, CHANNEL)
+      val builder = Notification.Builder(context, CHANNEL)
+      if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_DEFERRED)
+      return builder
         .setSmallIcon(R.drawable.ic_stat_owndesk)
         .setContentTitle("OwnDesk: this phone can be controlled")
         .setContentText(text)
@@ -87,7 +89,6 @@ class HostService : Service() {
         .setOngoing(true)
         .setCategory(Notification.CATEGORY_SERVICE)
         .setVisibility(Notification.VISIBILITY_SECRET) // not on the lock screen
-        .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_DEFERRED)
         .addAction(Notification.Action.Builder(null, "Stop", stop).build())
         .build()
     }

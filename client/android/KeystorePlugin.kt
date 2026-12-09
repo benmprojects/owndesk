@@ -123,6 +123,12 @@ class KeystorePlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(ret)
     }
 
+    // Android's version, as its API level (30 is Android 11).
+    @Command
+    fun sdk(invoke: Invoke) {
+        reply(invoke, Build.VERSION.SDK_INT.toString())
+    }
+
     // The phone's own name (Settings > About phone), else maker and model.
     @Command
     fun deviceInfo(invoke: Invoke) {

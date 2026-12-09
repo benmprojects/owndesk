@@ -132,6 +132,11 @@ async fn session(
 }
 
 fn start() -> Result<(), String> {
+    // Screenshots for the picture arrived in Android 11.
+    #[cfg(target_os = "android")]
+    if crate::keystore::sdk().unwrap_or(0) < 30 {
+        return Err("This phone needs Android 11 or later to be controlled.".into());
+    }
     setup();
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     if running.as_ref().is_some_and(|h| !h.inner().is_finished()) {
