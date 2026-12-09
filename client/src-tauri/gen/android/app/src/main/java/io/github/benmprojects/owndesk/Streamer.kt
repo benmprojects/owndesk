@@ -50,10 +50,25 @@ object Streamer {
   private lateinit var context: Context
   private val main = Handler(Looper.getMainLooper())
 
+  // Black-screen mode (OwnDeskAccessibility): the phone's own screen is
+  // covered, so the picture can't come from mirroring it.
+  private fun blackout() = OwnDeskAccessibility.instance?.blackoutWanted == true
+  @Volatile private var mirroring = false
+
   fun mode(): String = when {
     !running -> "idle"
-    projection != null -> "smooth"
+    mirroring -> "smooth"
     else -> "snapshot"
+  }
+
+  fun running() = running
+
+  // Black-screen mode was turned on or off: change where the picture comes from.
+  fun sourceChanged() {
+    synchronized(lock) {
+      if (!running) return
+      if ((projection != null && !blackout()) != mirroring) { close(); open() }
+    }
   }
 
   fun smoothAvailable() = projection != null
@@ -147,7 +162,9 @@ object Streamer {
       setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
       setInteger(MediaFormat.KEY_PRIORITY, 0)
     }
-    Diag.log("encoder ${w}x$h for screen ${sw}x$sh, ${if (projection != null) "smooth" else "snapshots"}")
+    val granted = if (blackout()) null else projection
+    mirroring = granted != null
+    Diag.log("encoder ${w}x$h for screen ${sw}x$sh, ${if (granted != null) "smooth" else "snapshots"}")
     val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
     encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
     val surface = encoder.createInputSurface()
@@ -155,7 +172,6 @@ object Streamer {
     codec = encoder
     input = surface
     thread(name = "owndesk-encoder", isDaemon = true) { drain(encoder) }
-    val granted = projection
     if (granted != null) {
       val dpi = context.resources.displayMetrics.densityDpi
       val mirror = display
@@ -223,13 +239,23 @@ object Streamer {
       Bridge.sendState()
       if (service == null) {
         message(surface, "Turn on OwnDesk's Accessibility service on the phone to see its screen.\n\nOn the phone: OwnDesk > This phone > Screen and touch.")
+      } else if (PhoneState.read(context).optBoolean("locked")) {
+        // The lock screen is hidden from screenshots (or comes out black).
+        message(surface, "The phone is locked.\n\nAndroid hides the lock screen. Choose Unlock and type the phone's PIN on the pad.")
+      } else if (service.blackoutShown()) {
+        // The screen is covered: take the windows underneath, one by one.
+        when (val shot = service.screenshotWindows()) {
+          is OwnDeskAccessibility.Shot.Layers -> layers(surface, shot.layers, size)
+          is OwnDeskAccessibility.Shot.Secure -> message(surface, "This app hides its screen (Android's secure window), so it can't be shown.")
+          else -> Diag.log("window screenshot failed")
+        }
       } else {
         when (val shot = service.screenshot()) {
           is OwnDeskAccessibility.Shot.Picture -> picture(surface, shot.bitmap)
           is OwnDeskAccessibility.Shot.Secure -> message(surface, if (PhoneState.read(context).optBoolean("locked"))
             "The phone is locked.\n\nAndroid hides the lock screen from screenshots. Use the PIN pad to unlock it." else
             "This app hides its screen (Android's secure window), so it can't be shown.")
-          is OwnDeskAccessibility.Shot.Failed -> Diag.log("screenshot failed")
+          else -> Diag.log("screenshot failed")
         }
       }
       // A rotated phone needs a new encoder of the other shape.
@@ -252,6 +278,22 @@ object Streamer {
       canvas.drawBitmap(bitmap, null, Rect(0, 0, width, height), paint)
     }
     bitmap.recycle()
+  }
+
+  // The windows under the black overlay, each drawn where it sits on screen.
+  private fun layers(surface: Surface, layers: List<Pair<Rect, Bitmap>>, screen: Pair<Int, Int>) {
+    val sx = width.toFloat() / screen.first
+    val sy = height.toFloat() / screen.second
+    draw(surface) { canvas ->
+      Diag.drawn++
+      canvas.drawColor(Color.BLACK)
+      val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+      for ((bounds, bitmap) in layers) {
+        if (bitmap.isRecycled) continue
+        val to = Rect((bounds.left * sx).toInt(), (bounds.top * sy).toInt(), (bounds.right * sx).toInt(), (bounds.bottom * sy).toInt())
+        canvas.drawBitmap(bitmap, null, to, paint)
+      }
+    }
   }
 
   private fun message(surface: Surface, text: String) {

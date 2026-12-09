@@ -29,6 +29,8 @@ object PhoneState {
       .put("width", Streamer.width)
       .put("height", Streamer.height)
       .put("link", Bridge.connected())
+      .put("blackout", OwnDeskAccessibility.instance?.blackoutShown() == true)
+      .put("blackoutWanted", OwnDeskAccessibility.instance?.blackoutWanted == true)
       .put("frames", Diag.framesOut)
       .put("received", Bridge.received)
       .put("droppedOut", Bridge.droppedOut)

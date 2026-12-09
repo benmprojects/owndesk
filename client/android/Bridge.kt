@@ -58,7 +58,13 @@ object Bridge {
         addAction(Intent.ACTION_USER_PRESENT)
       }
       this.context.registerReceiver(object : BroadcastReceiver() {
-        override fun onReceive(c: Context, intent: Intent) { sendState() }
+        override fun onReceive(c: Context, intent: Intent) {
+          when (intent.action) {
+            Intent.ACTION_SCREEN_OFF -> OwnDeskAccessibility.instance?.screenChanged(false)
+            Intent.ACTION_SCREEN_ON -> OwnDeskAccessibility.instance?.screenChanged(true)
+          }
+          sendState()
+        }
       }, filter, Context.RECEIVER_NOT_EXPORTED)
     }
     if (worker?.isAlive == true) return
@@ -115,7 +121,7 @@ object Bridge {
       }
       synchronized(lock) { out = null }
       Streamer.stop()
-      OwnDeskAccessibility.instance?.let { a -> a.input(JSONObject().put("t", "forget")) }
+      OwnDeskAccessibility.instance?.let { a -> a.input(JSONObject().put("t", "forget")); a.setBlackout(false) }
       if (wanted == null) return
       Thread.sleep(1000)
     }
@@ -177,11 +183,21 @@ object Bridge {
   private fun dispatch(message: JSONObject) {
     when (message.optString("op")) {
       "start" -> Streamer.start(context)
-      "stop" -> { Streamer.stop(); OwnDeskAccessibility.instance?.let { a -> a.input(JSONObject().put("t", "forget")) } }
+      "stop" -> {
+        Streamer.stop()
+        OwnDeskAccessibility.instance?.let { a ->
+          a.input(JSONObject().put("t", "forget"))
+          a.setBlackout(false)
+        }
+      }
+      "blackout" -> OwnDeskAccessibility.instance?.setBlackout(message.optBoolean("on"))
       "keyframe" -> Streamer.keyframe()
       "smooth" -> Projection.request(context)
       "input" -> OwnDeskAccessibility.instance?.input(message.getJSONObject("e"))
-      "wake" -> WakeActivity.wake(context, unlock = message.optBoolean("unlock"))
+      "wake" -> {
+        OwnDeskAccessibility.instance?.remoteWake = android.os.SystemClock.uptimeMillis()
+        WakeActivity.wake(context, unlock = message.optBoolean("unlock"))
+      }
       "state" -> sendState()
       "sound" -> {
         if (message.optBoolean("on")) {

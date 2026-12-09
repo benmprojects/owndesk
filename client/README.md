@@ -117,6 +117,13 @@ Android sets the limits:
   when you move to another field, when the session ends, and after a minute
   without a key, and is never stored or sent back. The lock screen's PIN is
   different: each key is pressed as you press it and nothing is held.
+- **Black screen.** The viewer's **Black screen** button covers the phone's own
+  screen in black at its lowest brightness while you control it, and is
+  remembered per viewing device. The picture then comes from screenshots of
+  the windows underneath (Android 14 and later), about one a second, so
+  smooth video is off while it is on. The panel is still powered, and the
+  status bar is not shown. Anyone holding the phone can end it by pressing
+  the power button twice; the black screen says so.
 - **Clipboard and files go one way, to the phone.** Android doesn't let a
   background app read the clipboard. Files arrive in the phone's Downloads.
 - **Sound** comes with smooth video only (Android shares sound only with the

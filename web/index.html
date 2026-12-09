@@ -282,6 +282,7 @@
   <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-6.5 8 6.5"/><path d="M6.5 9.5V19h11V9.5"/></symbol>
   <symbol id="i-recents" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5"/></symbol>
   <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.2 8.2 0 0 1 9.5 4a8.2 8.2 0 1 0 10.5 10.5z"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3L5 13.5h6l-1 7.5 8-10.5h-6z"/></symbol>
   <symbol id="i-dots" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
 </svg>
@@ -348,6 +349,7 @@
       <button data-nav="notifications" title="Notifications" aria-label="Notifications"><svg class="i"><use href="#i-bell"/></svg></button>
       <span class="sep"></span>
       <button id="smoothbtn" title="Smooth video: the phone asks to share its screen (until it next locks)"><svg class="i"><use href="#i-bolt"/></svg><span class="lbl2">Smooth</span></button>
+      <button id="blackbtn" title="Black screen: cover the phone's own screen while you control it (the picture updates about once a second)"><svg class="i"><use href="#i-moon"/></svg><span class="lbl2">Black screen</span></button>
       <button id="unlockbtn" title="Unlock the phone with its PIN"><svg class="i"><use href="#i-unlock"/></svg><span class="lbl2">Unlock</span></button>
       <button id="wakebtn" title="Turn the phone's screen on" aria-label="Wake the screen"><svg class="i"><use href="#i-power"/></svg></button>
     </div>
@@ -1794,11 +1796,20 @@ for (const id of ['phonebar', 'pinpad', 'xfer', 'note']) {
 // ---- a phone as the host -----------------------------------------------------
 // The phone says what it can show ({t:"phone"}): snapshots about once a second
 // with no prompt, or smooth video once screen sharing is allowed there.
-let phoneState = null, toldAccessibility = false;
+// Black-screen mode is remembered on this device and asked for again each time.
+const BLACK_KEY = 'owndesk.blackscreen';
+let phoneState = null, toldAccessibility = false, askedBlack = false;
 function showPhone(m) {
   phoneState = m;
   $('phonebar').hidden = false;
-  $('smoothbtn').hidden = m.mode === 'smooth';
+  $('smoothbtn').hidden = m.mode === 'smooth' || !!m.blackoutWanted;
+  $('blackbtn').classList.toggle('on', !!m.blackoutWanted);
+  if (!askedBlack && 'blackoutWanted' in m) {
+    askedBlack = true;
+    let want = false;
+    try { want = localStorage.getItem(BLACK_KEY) === 'on'; } catch {}
+    if (want && !m.blackoutWanted) send({ t: 'blackout', on: true });
+  }
   $('unlockbtn').hidden = !m.locked;
   $('wakebtn').hidden = m.awake !== false;
   if (!m.locked) closePin();
@@ -1810,11 +1821,19 @@ function showPhone(m) {
 function hidePhone() {
   phoneState = null;
   toldAccessibility = false;
+  askedBlack = false;
   $('phonebar').hidden = true;
   closePin();
 }
 for (const b of document.querySelectorAll('#phonebar [data-nav]')) b.onclick = () => { send({ t: 'nav', a: b.dataset.nav }); view.focus(); };
 $('wakebtn').onclick = () => { send({ t: 'nav', a: 'wake' }); view.focus(); };
+$('blackbtn').onclick = () => {
+  const on = !phoneState?.blackoutWanted;
+  try { localStorage.setItem(BLACK_KEY, on ? 'on' : 'off'); } catch {}
+  send({ t: 'blackout', on });
+  if (on) showXfer('The phone\u2019s own screen goes black while you control it. The picture here updates about once a second, and smooth video is off until you turn this off.', [], null, 7000);
+  view.focus();
+};
 $('smoothbtn').onclick = () => {
   send({ t: 'smooth' });
   showXfer('The phone is showing Android\u2019s screen-sharing prompt. Tap \u201cStart now\u201d (or \u201cShare screen\u201d) on the picture to switch to smooth video.', [], null, 12000);
