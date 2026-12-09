@@ -59,3 +59,65 @@ pub fn file_name(uri: &str) -> Result<String> {
         .map_err(|e| anyhow!("could not read the file's name: {e}"))?;
     Ok(reply.data)
 }
+
+/// Light or dark status and navigation bars, behind a page of that colour.
+pub fn system_bars(dark: bool) -> Result<()> {
+    let handle = HANDLE.get().ok_or_else(|| anyhow!("the app is not ready yet"))?;
+    let _: serde_json::Value = handle
+        .run_mobile_plugin("systemBars", Data { data: if dark { "dark" } else { "light" }.to_string() })
+        .map_err(|e| anyhow!("could not colour the system bars: {e}"))?;
+    Ok(())
+}
+
+fn ask(command: &str, data: String) -> Result<String> {
+    let handle = HANDLE.get().ok_or_else(|| anyhow!("the app is not ready yet"))?;
+    let reply: Reply = handle.run_mobile_plugin(command, Data { data }).map_err(|e| anyhow!("{command}: {e}"))?;
+    Ok(reply.data)
+}
+
+/// Phone host: asks the person holding the phone to allow a device ("allow",
+/// "deny" or "timeout"). Blocks until they answer or `timeout_secs` pass.
+pub fn ask_consent(device: &str, control: bool, timeout_secs: u32) -> Result<String> {
+    ask("askConsent", serde_json::json!({ "device": device, "control": control, "timeout": timeout_secs }).to_string())
+}
+
+/// Phone host: starts (with this notification text) or stops the foreground
+/// service that keeps the app running while the host is on.
+pub fn host_service(on: bool, text: &str) -> Result<()> {
+    ask("hostService", serde_json::json!({ "on": on, "text": text }).to_string()).map(|_| ())
+}
+
+/// The phone's IPv4 addresses by network, as JSON [{name, ip}].
+pub fn addresses() -> Result<String> {
+    ask("addresses", String::new())
+}
+
+/// The phone's own name (Settings > About phone), or its model.
+pub fn device_info() -> Result<String> {
+    ask("deviceInfo", String::new())
+}
+
+/// Battery: "batteryStatus" (restricted or unrestricted) or "askBattery" (shows Android's prompt).
+pub fn battery(command: &str) -> Result<String> {
+    ask(command, String::new())
+}
+
+/// Phone host: hands the Android side the local link's port and token.
+pub fn bridge_connect(port: u16, token: &str) -> Result<()> {
+    ask("bridgeConnect", serde_json::json!({ "port": port, "token": token }).to_string()).map(|_| ())
+}
+
+/// Opens Android's Accessibility settings or OwnDesk's App info.
+pub fn open_settings(which: &str) -> Result<()> {
+    ask("openSettings", which.to_string()).map(|_| ())
+}
+
+/// The phone's picture and control state (JSON from PhoneState.kt).
+pub fn phone_state() -> Result<String> {
+    ask("phoneState", String::new())
+}
+
+/// Phone host: shows Android's prompt to allow capturing the phone's sound.
+pub fn ask_sound() -> Result<String> {
+    ask("askSound", String::new())
+}

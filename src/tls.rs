@@ -15,7 +15,7 @@ use axum::extract::ConnectInfo;
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
-use crate::store;
+use super::store;
 
 pub struct HostIdentity {
     pub cert: Vec<u8>,
@@ -31,10 +31,6 @@ impl HostIdentity {
     }
 }
 
-fn host_name() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "owndesk-host".into())
-}
-
 /// Loads the host certificate and key, creating them on first run.
 pub fn identity() -> Result<HostIdentity> {
     let dir = store::data_dir();
@@ -45,8 +41,11 @@ pub fn identity() -> Result<HostIdentity> {
         let fingerprint = store::b64(&store::sha256(&cert));
         return Ok(HostIdentity { cert, key, fingerprint });
     }
-    let name = host_name();
-    let mut params = rcgen::CertificateParams::new(vec![name.to_lowercase(), "localhost".into()])?;
+    let name = store::host_name();
+    // A DNS-safe version of the name for the certificate (the phone's name
+    // may have spaces); clients pin the fingerprint, not the name.
+    let dns: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' }).collect();
+    let mut params = rcgen::CertificateParams::new(vec![dns, "localhost".into()])?;
     params.distinguished_name.push(rcgen::DnType::CommonName, format!("OwnDesk {name}"));
     let key_pair = rcgen::KeyPair::generate()?;
     let cert = params.self_signed(&key_pair)?;
@@ -112,7 +111,7 @@ pub async fn serve(listener: tokio::net::TcpListener, identity: &HostIdentity, a
             }
         };
         if !allowed_peer(peer.ip()) {
-            crate::audit::record(crate::audit::Event::Refused, &format!("connection from {} dropped: not a local or Tailscale address", peer.ip()));
+            super::audit::record(super::audit::Event::Refused, &format!("connection from {} dropped: not a local or Tailscale address", peer.ip()));
             continue;
         }
         let acceptor = acceptor.clone();

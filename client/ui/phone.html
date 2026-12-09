@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>This phone · OwnDesk</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 17.5h2"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v8M7 6.5a7.5 7.5 0 1 0 10 0"/></symbol>
+  <symbol id="i-qr" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2M20 14v.01M14 20h.01M17 17v3h3"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12.2a1 1 0 0 0 1 .8h8a1 1 0 0 0 1-.8L18 7M9 7V4.5h6V7"/></symbol>
+  <symbol id="i-battery" viewBox="0 0 24 24"><rect x="3" y="7" width="16" height="10" rx="2"/><path d="M21 10.5v3M6.5 10.5v3M9.5 10.5v3"/></symbol>
+  <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 7.6-1.7"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6z"/></symbol>
+  <symbol id="i-pointer" viewBox="0 0 24 24"><path d="M6 3.5l12 7.2-5.4 1.3 3.2 6.4-2.6 1.3-3.2-6.4L6 17.5z"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3L5 13.5h6l-1 7.5 8-10.5h-6z"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/></symbol>
+</svg>
+<main>
+  <button id="back" class="ghost back"><svg class="i"><use href="#i-back"/></svg>Your PCs</button>
+  <div class="phead">
+    <div class="hicon"><svg class="i"><use href="#i-phone"/></svg></div>
+    <div><h1>This phone</h1><p>Let your other devices see and control this phone.</p></div>
+  </div>
+
+  <section class="card section">
+    <div class="statusrow">
+      <div class="grow">
+        <b id="name">…</b>
+        <div class="meta" id="state"></div>
+      </div>
+      <button id="rename" class="ghost icon" title="Rename this phone" aria-label="Rename this phone"><svg class="i"><use href="#i-pencil"/></svg></button>
+      <button id="toggle" class="primary"></button>
+    </div>
+    <dl class="facts" id="facts" hidden>
+      <dt>Addresses</dt><dd id="addr"></dd>
+      <dt>Identity</dt><dd><code id="fp"></code></dd>
+    </dl>
+    <div id="msg"></div>
+  </section>
+
+  <section class="card section" id="setup">
+    <h2>Keep it reachable</h2>
+    <p class="lead">So it answers when you're not holding it.</p>
+    <div class="check">
+      <svg class="i"><use href="#i-battery"/></svg>
+      <div class="grow"><b>Run in the background</b><span id="batterytext">Checking…</span></div>
+      <button id="battery" hidden>Allow</button>
+    </div>
+    <div class="check">
+      <svg class="i"><use href="#i-eye"/></svg>
+      <div class="grow"><b>Screen and touch</b><span id="a11ytext">Checking…</span></div>
+      <button id="a11y" hidden>Turn on</button>
+    </div>
+    <div class="note" id="a11yhelp" hidden>
+      In Accessibility, open <b>Installed apps</b> (or <b>Downloaded apps</b>) &gt; <b>OwnDesk</b> and turn it on.
+      If Android says it's a restricted setting: open OwnDesk's App info, tap <b>⋮</b> at the top right, choose
+      <b>Allow restricted settings</b>, then try again.
+      <div class="row"><button id="appinfo" class="ghost">Open App info</button></div>
+    </div>
+    <div class="check">
+      <svg class="i"><use href="#i-volume"/></svg>
+      <div class="grow"><b>Phone sound</b><span id="soundtext">Checking…</span></div>
+      <button id="sound" hidden>Allow</button>
+    </div>
+    <div class="check">
+      <svg class="i"><use href="#i-bolt"/></svg>
+      <div class="grow"><b>Smooth video</b><span>Without a prompt the picture updates about once a second. Choose <b>Smooth</b> on the other device and the phone asks to share its screen (tap <b>Start now</b> here, or on the picture from there). Android stops it each time the phone locks.</span></div>
+    </div>
+  </section>
+
+  <section class="card section">
+    <h2>Pair a device</h2>
+    <p class="lead">Show a one-time code, then scan it with OwnDesk on the other device (<b>Add a PC</b>), or open its link in a browser there.</p>
+    <div class="opts">
+      <label class="opt"><input type="checkbox" autocomplete="off" id="o-control" checked><div><b>Control</b><span>Tap, swipe and type. Without it, the device can only watch.</span></div></label>
+      <label class="opt"><input type="checkbox" autocomplete="off" id="o-unattended"><div><b>Unattended</b><span>Connect without asking here first. Leave off to get an Allow / Deny prompt on this phone each time.</span></div></label>
+      <label class="opt"><input type="checkbox" autocomplete="off" id="o-clipboard" checked><div><b>Clipboard</b><span>Copy and paste between the devices.</span></div></label>
+      <label class="opt"><input type="checkbox" autocomplete="off" id="o-files" checked><div><b>Files</b><span>Send files to this phone's Downloads folder.</span></div></label>
+    </div>
+    <button id="pair" class="primary"><svg class="i"><use href="#i-qr"/></svg>Show pairing code</button>
+    <div id="pairmsg" class="bad"></div>
+    <div class="qrbox" id="qrbox" hidden>
+      <div class="qr" id="qr"></div>
+      <div class="qrtext">
+        <p id="expiry"></p>
+        <div class="linkfield" id="link"></div>
+        <div class="row">
+          <button id="copy"><svg class="i"><use href="#i-copy"/></svg>Copy link</button>
+          <button id="hideqr" class="ghost">Done</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card section">
+    <h2>Paired devices</h2>
+    <div id="devices"></div>
+  </section>
+
+  <section class="card section">
+    <h2>Recent activity</h2>
+    <ul class="log" id="log"></ul>
+  </section>
+</main>
+
+<script>
+const { invoke } = window.__TAURI__.core;
+const $ = id => document.getElementById(id);
+const ico = name => `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const why = e => String(e).replace(/^\d+ /, '');
+function say(text, kind = '') { $('msg').textContent = text; $('msg').className = kind; }
+
+const darkScheme = matchMedia('(prefers-color-scheme: dark)');
+const bars = () => invoke('system_bars', { dark: darkScheme.matches }).catch(() => {});
+darkScheme.addEventListener('change', bars);
+bars();
+
+$('back').onclick = () => { location.href = 'home.html'; };
+
+function chip(text, kind = '', icon = '') {
+  const c = document.createElement('span');
+  c.className = `chip ${kind}`;
+  c.innerHTML = icon ? ico(icon) : '<span class="dot"></span>';
+  c.append(text);
+  return c;
+}
+
+let status = null;
+function showStatus(s) {
+  status = s;
+  $('name').textContent = s.name;
+  const state = $('state');
+  state.textContent = '';
+  state.append(s.running ? chip('On', 'good') : chip(s.problem ? 'Stopped' : 'Off', s.problem ? 'bad' : ''));
+  if (s.running) state.append(chip(s.devices === 1 ? '1 paired device' : `${s.devices} paired devices`, '', 'shield'));
+  $('toggle').innerHTML = s.running ? `${ico('power')}Turn off` : `${ico('power')}Turn on`;
+  $('toggle').className = s.running ? '' : 'primary';
+  $('facts').hidden = !s.running;
+  $('addr').textContent = s.addresses.length ? s.addresses.map(a => `${a}:${s.port}`).join(', ') : 'No Wi-Fi or Tailscale address right now';
+  const fp = s.fingerprint || '';
+  $('fp').textContent = fp.length > 30 ? `${fp.slice(0, 11)} … ${fp.slice(-11)}` : fp;
+  $('fp').title = fp;
+  if (s.problem) say(s.problem, 'bad');
+}
+
+async function refresh() {
+  showStatus(await invoke('phone_host_status'));
+  showDevices(await invoke('phone_host_devices'));
+  showLog(await invoke('phone_host_log'));
+  const battery = await invoke('phone_battery_status').catch(() => 'unknown');
+  $('battery').hidden = battery !== 'restricted';
+  $('batterytext').textContent = battery === 'restricted'
+    ? 'Android may stop OwnDesk to save battery. Allow it to run unrestricted.'
+    : battery === 'unrestricted' ? 'Allowed: Android won’t stop OwnDesk to save battery.' : 'Can’t tell on this device.';
+  $('batterytext').className = battery === 'restricted' ? 'warn' : '';
+  const phone = await invoke('phone_state').catch(() => null);
+  if (phone) {
+    const on = phone.accessibility;
+    $('a11y').hidden = on;
+    $('a11ytext').textContent = on
+      ? 'On: paired devices can see the screen and tap, swipe and type.'
+      : phone.accessibilityEnabled
+        ? 'Turned on, but Android hasn\u2019t started it yet. Turn it off and on again.'
+        : 'Off: paired devices can\u2019t see the screen yet. Turn on OwnDesk\u2019s Accessibility service.';
+    $('a11ytext').className = on ? '' : 'warn';
+    const link = phone.bridge || {};
+    if (status?.running && !link.connected) {
+      $('a11ytext').textContent += ` Video link: not connected (${phone.linkError || link.why || 'unknown'}).`;
+      $('a11ytext').className = 'warn';
+    }
+    $('sound').hidden = !!phone.sound;
+    $('soundtext').textContent = phone.sound
+      ? 'Allowed: with smooth video, the other device can hear what apps play here (not calls).'
+      : 'Lets the other device hear what apps play here, with smooth video. Android asks first.';
+  }
+}
+$('a11y').onclick = async () => { $('a11yhelp').hidden = false; await invoke('phone_open_settings', { which: 'accessibility' }).catch(e => say(why(e), 'bad')); };
+$('sound').onclick = async () => { await invoke('phone_ask_sound').catch(e => say(why(e), 'bad')); setTimeout(refresh, 1500); };
+$('appinfo').onclick = () => invoke('phone_open_settings', { which: 'app' }).catch(e => say(why(e), 'bad'));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+
+$('toggle').onclick = async () => {
+  say('');
+  try {
+    showStatus(status?.running ? await invoke('phone_host_stop') : await invoke('phone_host_start'));
+    refresh();
+  } catch (e) { say(why(e), 'bad'); }
+};
+$('rename').onclick = async () => {
+  const n = prompt('Name other devices see for this phone:', status?.name || '');
+  if (n && n.trim()) { showStatus(await invoke('phone_host_rename', { name: n })); }
+};
+$('battery').onclick = async () => { await invoke('phone_battery_ask'); setTimeout(refresh, 1500); };
+
+// ── pairing ──────────────────────────────────────────────────────────────────
+let countdown = 0;
+$('pair').onclick = async () => {
+  say('');
+  $('pairmsg').textContent = '';
+  try {
+    const r = await invoke('phone_host_pair', { options: {
+      control: $('o-control').checked, unattended: $('o-unattended').checked,
+      clipboard: $('o-clipboard').checked, files: $('o-files').checked, minutes: 10,
+    } });
+    $('qr').innerHTML = r.svg;
+    $('link').textContent = r.url;
+    $('qrbox').hidden = false;
+    $('pair').hidden = true;
+    clearInterval(countdown);
+    const tick = () => {
+      const left = Math.max(0, r.expires - Date.now() / 1000);
+      $('expiry').textContent = left > 0
+        ? `Works once, for the next ${Math.ceil(left / 60)} min.`
+        : 'This code has expired. Make a new one.';
+      if (left <= 0) clearInterval(countdown);
+    };
+    tick();
+    countdown = setInterval(tick, 5000);
+    refresh();
+  } catch (e) { $('pairmsg').textContent = why(e); }
+};
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('link').textContent); $('copy').innerHTML = `${ico('check')}Copied`; }
+  catch { $('copy').textContent = 'Select the link and copy it'; }
+  setTimeout(() => { $('copy').innerHTML = `${ico('copy')}Copy link`; }, 2000);
+};
+$('hideqr').onclick = () => { $('qrbox').hidden = true; $('pair').hidden = false; clearInterval(countdown); refresh(); };
+
+// ── devices ─────────────────────────────────────────────────────────────────
+function ago(secs) {
+  if (!secs) return 'never connected';
+  const d = Date.now() / 1000 - secs;
+  if (d < 60) return 'connected just now';
+  if (d < 3600) return `connected ${Math.round(d / 60)} min ago`;
+  if (d < 86400) return `connected ${Math.round(d / 3600)} h ago`;
+  return `connected ${Math.round(d / 86400)} days ago`;
+}
+
+function showDevices(devices) {
+  const box = $('devices');
+  box.textContent = '';
+  if (!devices.length) {
+    box.innerHTML = '<p class="muted">None yet. Pair one above.</p>';
+    return;
+  }
+  for (const d of devices) {
+    const row = document.createElement('div');
+    row.className = 'devrow';
+    const info = document.createElement('div'); info.className = 'grow';
+    const name = document.createElement('b'); name.textContent = d.name;
+    const meta = document.createElement('div'); meta.className = 'muted';
+    meta.textContent = `${ago(d.last_seen)}${d.last_ip ? ` from ${d.last_ip}` : ''}`;
+    info.append(name, meta);
+    const toggles = document.createElement('div'); toggles.className = 'toggles';
+    const flip = (key, label, icon) => {
+      const b = document.createElement('button');
+      b.innerHTML = `${ico(icon)}${label}`;
+      b.className = d.perms[key] ? 'on' : '';
+      b.title = d.perms[key] ? `On. Tap to turn ${label.toLowerCase()} off.` : `Off. Tap to turn ${label.toLowerCase()} on.`;
+      b.onclick = async () => {
+        const perms = { ...d.perms, [key]: !d.perms[key] };
+        try { showDevices(await invoke('phone_host_set', { id: d.id, perms })); refresh(); } catch (e) { say(why(e), 'bad'); }
+      };
+      return b;
+    };
+    const remove = document.createElement('button');
+    remove.className = 'ghost icon'; remove.title = 'Remove this device'; remove.setAttribute('aria-label', 'Remove this device');
+    remove.innerHTML = ico('trash');
+    remove.onclick = async () => {
+      if (!confirm(`Remove ${d.name}? It will need a new pairing code to connect again.`)) return;
+      try { showDevices(await invoke('phone_host_revoke', { id: d.id })); refresh(); } catch (e) { say(why(e), 'bad'); }
+    };
+    toggles.append(flip('control', 'Control', 'pointer'), flip('unattended', 'Unattended', 'unlock'), remove);
+    row.append(info, toggles);
+    box.append(row);
+  }
+}
+
+function showLog(entries) {
+  const list = $('log');
+  list.textContent = '';
+  if (!entries.length) { list.innerHTML = '<li class="muted">Nothing yet.</li>'; return; }
+  const warn = new Set(['PairingFailed', 'SignInFailed', 'LockedOut', 'ConsentRefused', 'Refused']);
+  for (const e of entries.slice(0, 20)) {
+    const li = document.createElement('li');
+    const t = document.createElement('time');
+    const when = new Date(e.time * 1000);
+    t.textContent = when.toLocaleString('en-AU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    const text = document.createElement('span');
+    text.textContent = `${e.event.replace(/([a-z])([A-Z])/g, '$1 $2')}: ${e.detail}`;
+    if (warn.has(e.event)) text.className = 'w';
+    li.append(t, text);
+    list.append(li);
+  }
+}
+
+refresh();
+setInterval(refresh, 10000);
+</script>
+</body>
+</html>

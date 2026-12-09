@@ -172,6 +172,9 @@ pub async fn request_raw(
         head.push_str("\r\n");
         tls.write_all(head.as_bytes()).await?;
         tls.write_all(&body).await?;
+        // Without this the tail of a large request (up to 64 KB) can sit in
+        // the TLS layer's buffer and never be sent, and the host waits for it.
+        tls.flush().await?;
         let mut raw = Vec::new();
         // The host closes the connection after the reply. A TLS peer that
         // closes without close_notify is reported as an error after all the

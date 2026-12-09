@@ -9,13 +9,15 @@
 
 use std::io::Write;
 
+#[cfg(windows)]
 use windows::Win32::System::EventLog::{
     DeregisterEventSource, EVENTLOG_INFORMATION_TYPE, EVENTLOG_WARNING_TYPE, REPORT_EVENT_TYPE,
     RegisterEventSourceW, ReportEventW,
 };
+#[cfg(windows)]
 use windows::core::{PCWSTR, w};
 
-use crate::store;
+use super::store;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
@@ -36,6 +38,7 @@ pub enum Event {
 }
 
 impl Event {
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn id(self) -> u32 {
         match self {
             Event::Paired => 100,
@@ -55,6 +58,7 @@ impl Event {
         }
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn warning(self) -> bool {
         matches!(
             self,
@@ -71,6 +75,12 @@ pub fn record(event: Event, detail: &str) {
     if std::env::var_os("OWNDESK_QUIET").is_none() {
         eprintln!("[audit] {event:?}: {detail}");
     }
+    #[cfg(windows)]
+    event_log(event, detail);
+}
+
+#[cfg(windows)]
+fn event_log(event: Event, detail: &str) {
     let kind: REPORT_EVENT_TYPE = if event.warning() { EVENTLOG_WARNING_TYPE } else { EVENTLOG_INFORMATION_TYPE };
     let text: Vec<u16> = format!("owndesk {event:?}: {detail}").encode_utf16().chain([0]).collect();
     unsafe {
@@ -83,6 +93,7 @@ pub fn record(event: Event, detail: &str) {
 }
 
 /// Registers the "owndesk" event source (administrator, at install time).
+#[cfg(windows)]
 pub fn register_source() {
     let key = r"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\owndesk";
     let _ = std::process::Command::new("reg")

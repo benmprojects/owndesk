@@ -86,6 +86,57 @@ and explains it in plain words: which network, delay, steadiness, lost
 packets, frame rate and picture quality, with an overall verdict. The last 20
 checks for each PC are kept on this device under **Earlier checks**.
 
+## This phone (the phone as a host)
+
+On Android, **This phone** (on the machine list) lets your other devices see
+and control the phone. They pair with it the way they pair with a PC: the
+phone shows a QR code and a link, with the same per-device permissions
+(control, unattended, clipboard, files). The phone host is the PC host's own
+pairing, sign-in, certificate and audit code (`src/auth.rs`, `store.rs`,
+`tls.rs`, `audit.rs`, shared by path in `src-tauri/src/phonehost/`), so every
+app and the browser viewer connect to it unchanged.
+
+Android sets the limits:
+
+- **The picture.** OwnDesk's Accessibility service takes a screenshot about
+  once a second, with no prompt; that is the always-available view. For
+  smooth video, choose **Smooth** on the viewer: the phone shows Android's
+  screen-sharing prompt, which you can tap on the picture from the other
+  device. Android ends screen sharing each time the phone locks (Android 15
+  QPR1 and later), so after a lock it's back to snapshots until you choose
+  Smooth again.
+- **The lock screen** is hidden from screenshots and screen sharing. **Unlock**
+  opens a PIN pad on the viewer; each key is pressed on the phone's own PIN
+  entry as you press it, and OwnDesk never keeps the PIN.
+- **Touch.** Clicks and drags become taps, long presses and swipes; the wheel
+  scrolls; right-click is Back. The bar over the picture has Back, Home,
+  Recents and Notifications. Typing goes into the focused text field
+  (Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+A work too). In a password field Android
+  only lets a service set the whole text, so what you have typed into that
+  one field is held in the phone's memory while you type in it; it is wiped
+  when you move to another field, when the session ends, and after a minute
+  without a key, and is never stored or sent back. The lock screen's PIN is
+  different: each key is pressed as you press it and nothing is held.
+- **Clipboard and files go one way, to the phone.** Android doesn't let a
+  background app read the clipboard. Files arrive in the phone's Downloads.
+- **Sound** comes with smooth video only (Android shares sound only with the
+  screen), and only what apps play: apps can opt out, and calls never
+  included. Allow it once under **This phone > Phone sound**.
+- **Staying on.** While the host is on, a notification says so, with a Stop
+  button. Allow OwnDesk to run unrestricted in the background (This phone >
+  Run in the background). After the phone restarts, Android starts the
+  Accessibility service again and it brings the host back.
+
+To turn on the Accessibility service on a sideloaded app, Android 13 and later
+first need **App info > ⋮ > Allow restricted settings** for OwnDesk.
+
+The Android side is in `android/`: `HostService.kt` (the foreground service
+and notification), `OwnDeskAccessibility.kt` (screenshots, gestures, typing,
+the PIN pad), `Streamer.kt` (the hardware H.264 encoder fed by screenshots or
+screen sharing), `Projection.kt` (the screen-sharing prompt and the wake and
+unlock screen), `AudioCapture.kt` (Opus), `Files.kt` and `Bridge.kt`, a
+token-protected local connection to the Rust side for video, sound and input.
+
 ## Security
 
 - **Device key.** On first run this device makes an Ed25519 key pair. The
@@ -139,6 +190,7 @@ The same code builds an Android app:
 ```powershell
 & client\build-android.ps1             # optimised arm64 APK for phones
 & client\build-android.ps1 -Emulator   # debug x86_64 APK for the emulator
+& client\build-android.ps1 -Debug      # debug arm64 APK (its WebView can be inspected)
 ```
 
 Prerequisites: Android Studio (for its Java), the SDK, NDK 30 under
@@ -160,8 +212,8 @@ Prerequisites: Android Studio (for its Java), the SDK, NDK 30 under
 
 - **App ID** `io.github.benmprojects.owndesk` (in `tauri.conf.json`); a fork
   should use its own.
-- **Icon:** a placeholder (`icon-source.png`; run `npx tauri icon <png>` to
-  replace the set).
+- **Icon:** `icon-source.png`, drawn by `make-icon.py` (see its header for
+  regenerating every size, including Android's adaptive icon).
 - **Code signing:** the MSI and APK are unsigned, so Windows SmartScreen and
   Android warn when they are installed by hand.
 

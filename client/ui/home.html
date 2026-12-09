@@ -3,76 +3,66 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>OwnDesk</title>
-<style>
-  :root { color-scheme: dark; --bg:#111417; --panel:#1b2026; --line:#2c343d; --text:#e7ebef; --dim:#93a0ad; --accent:#4da3ff; --bad:#ff7b72; --good:#3fb950; }
-  * { box-sizing: border-box; }
-  [hidden] { display:none !important; }
-  html, body { margin:0; min-height:100%; background:var(--bg); color:var(--text); font: 15px/1.4 system-ui, "Segoe UI", sans-serif; }
-  button { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px 14px; cursor:pointer; }
-  button:hover { border-color:var(--accent); }
-  button.primary { background:var(--accent); border-color:var(--accent); color:#05192d; font-weight:600; }
-  input, textarea { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:9px 12px; width:100%; }
-  main { max-width:760px; margin:0 auto; padding:24px 20px 40px; }
-  header { display:flex; align-items:center; gap:12px; margin-bottom:20px; }
-  header h1 { font-size:22px; margin:0; flex:1; }
-  .hint { color:var(--dim); font-size:13px; }
-  #hosts { display:grid; gap:10px; }
-  .host { display:flex; align-items:center; gap:14px; padding:14px 16px; background:var(--panel); border:1px solid var(--line); border-radius:10px; }
-  .host:hover { border-color:var(--accent); }
-  .host .dot { width:10px; height:10px; border-radius:50%; background:var(--dim); flex:none; }
-  .host .dot.on { background:var(--good); } .host .dot.off { background:var(--bad); }
-  .host .info { flex:1; min-width:0; cursor:pointer; }
-  .host .info b { display:block; font-size:16px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .host .info span { color:var(--dim); font-size:13px; }
-  .host .actions { display:flex; gap:6px; }
-  .host .actions button { padding:6px 10px; font-size:13px; }
-  .empty { padding:28px; text-align:center; color:var(--dim); border:1px dashed var(--line); border-radius:10px; }
-  code { background:var(--panel); padding:1px 6px; border-radius:4px; }
-  #add { margin-top:24px; padding:18px; background:var(--panel); border:1px solid var(--line); border-radius:10px; }
-  #add h2 { font-size:17px; margin:0 0 6px; }
-  .ways { display:flex; gap:8px; flex-wrap:wrap; margin:14px 0; }
-  #camera { position:relative; margin-bottom:12px; }
-  #camera video { width:100%; max-height:360px; background:#000; border-radius:8px; }
-  label { display:block; color:var(--dim); font-size:13px; margin:12px 0 4px; }
-  .row { display:flex; gap:8px; }
-  #msg { min-height:1.4em; margin-top:12px; }
-  #msg.bad { color:var(--bad); } #msg.good { color:var(--good); }
-  /* Phones: actions go under the name, buttons share the width. */
-  @media (max-width:560px) {
-    main { padding:16px 12px 32px; }
-    .host { flex-wrap:wrap; }
-    .host .info { flex-basis:calc(100% - 30px); }
-    .host .actions { flex-basis:100%; }
-    .host .actions button { flex:1; padding:9px 6px; }
-    .ways button { flex:1 1 45%; }
-  }
-</style>
+<link rel="stylesheet" href="app.css">
 </head>
 <body>
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4M8 20h8"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-qr" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2M20 14v.01M14 20h.01M17 17v3h3"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 7.6-1.7"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6z"/></symbol>
+  <symbol id="i-pointer" viewBox="0 0 24 24"><path d="M6 3.5l12 7.2-5.4 1.3 3.2 6.4-2.6 1.3-3.2-6.4L6 17.5z"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+  <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l1.8-2.5h6.4L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.3"/></symbol>
+  <symbol id="i-photo" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M21 15.5l-5-5L7 19"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 17.5h2"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12.2a1 1 0 0 0 1 .8h8a1 1 0 0 0 1-.8L18 7M9 7V4.5h6V7"/></symbol>
+</svg>
 <main>
-  <header>
+  <header class="top">
+    <img class="logo" alt="" src="data:image/png;base64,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">
     <h1>OwnDesk</h1>
-    <button id="addbtn" class="primary">Add a PC</button>
+    <button id="addbtn" class="primary"><svg class="i"><use href="#i-plus"/></svg>Add a PC</button>
   </header>
 
+  <div class="heading" id="hostshead" hidden><h2>Your PCs</h2><span id="count"></span></div>
   <div id="hosts"></div>
 
-  <section id="add" hidden>
-    <h2>Add a PC</h2>
-    <div class="hint">On the PC, run <code>owndesk pair</code> (in an administrator terminal to pair with the OwnDesk service), then scan or paste the code it shows.</div>
+  <div class="phonewrap" id="thisphone" hidden>
+    <div class="heading"><h2>This phone</h2></div>
+    <div class="card phonecard" id="phonecard" role="button" tabindex="0">
+      <div class="hicon"><svg class="i"><use href="#i-phone"/></svg></div>
+      <div class="grow"><b>Let your other devices control this phone</b><span class="sub" id="phonesub">Off</span></div>
+      <svg class="i chev"><use href="#i-chev"/></svg>
+    </div>
+  </div>
+
+  <section id="add" class="card" hidden>
+    <div class="head">
+      <h2>Add a PC</h2>
+      <button id="cancel" class="ghost icon" title="Close" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button>
+    </div>
+    <ol class="steps">
+      <li><span><b>On the PC</b>, run <code>owndesk pair</code>. Use an administrator terminal to pair with the OwnDesk service. It shows a QR code.</span></li>
+      <li><span><b>On this device</b>, scan that code or paste its link below.</span></li>
+    </ol>
     <label for="devname">This device's name (the PC shows it when you connect)</label>
     <input id="devname" maxlength="48">
     <div class="ways">
-      <button id="scan">Scan with camera</button>
-      <button id="image">Open a QR code picture</button>
+      <button id="scan" class="way"><span class="wi"><svg class="i"><use href="#i-camera"/></svg></span><span>Scan with camera<small>Point it at the QR code</small></span></button>
+      <button id="image" class="way"><span class="wi"><svg class="i"><use href="#i-photo"/></svg></span><span>Open a picture<small>A screenshot or photo of the code</small></span></button>
       <input id="file" type="file" accept="image/*" hidden>
-      <button id="cancel">Cancel</button>
     </div>
     <div id="camera" hidden><video id="video" autoplay playsinline muted></video></div>
-    <label for="link">…or paste the pairing link</label>
+    <div class="or">or paste the pairing link</div>
     <div class="row">
-      <input id="link" placeholder="https://…/#pair=…" autocomplete="off" spellcheck="false">
+      <input id="link" placeholder="https://…/#pair=…" autocomplete="off" spellcheck="false" aria-label="Pairing link">
       <button id="pairbtn" class="primary">Pair</button>
     </div>
     <div id="msg"></div>
@@ -83,55 +73,86 @@
 const { invoke } = window.__TAURI__.core;
 const $ = id => document.getElementById(id);
 const hostsEl = $('hosts'), add = $('add'), msg = $('msg');
+const ico = name => `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+
+// On Android the status and navigation bars follow the page's colours.
+const darkScheme = matchMedia('(prefers-color-scheme: dark)');
+const bars = () => invoke('system_bars', { dark: darkScheme.matches }).catch(() => {});
+darkScheme.addEventListener('change', bars);
+bars();
 
 function say(text, kind = '') { msg.textContent = text; msg.className = kind; }
 // Command errors arrive as "<status> <message>".
 const why = e => String(e).replace(/^\d+ /, '');
 
 function ago(secs) {
-  if (!secs) return 'never connected';
+  if (!secs) return 'Never connected';
   const d = Date.now() / 1000 - secs;
-  if (d < 60) return 'connected just now';
-  if (d < 3600) return `connected ${Math.round(d / 60)} min ago`;
-  if (d < 86400) return `connected ${Math.round(d / 3600)} h ago`;
-  return `connected ${Math.round(d / 86400)} days ago`;
+  if (d < 60) return 'Connected just now';
+  if (d < 3600) return `Connected ${Math.round(d / 60)} min ago`;
+  if (d < 86400) return `Connected ${Math.round(d / 3600)} h ago`;
+  const days = Math.round(d / 86400);
+  return `Connected ${days} ${days === 1 ? 'day' : 'days'} ago`;
+}
+
+function chip(text, kind = '', icon = '') {
+  const c = document.createElement('span');
+  c.className = `chip ${kind}`;
+  c.innerHTML = icon ? ico(icon) : '<span class="dot"></span>';
+  c.append(text);
+  return c;
 }
 
 const status = {};
 async function render() {
   const hosts = await invoke('list_hosts');
   hostsEl.textContent = '';
+  $('hostshead').hidden = !hosts.length;
   if (!hosts.length) {
-    hostsEl.innerHTML = '<div class="empty">No PCs yet. Choose <b>Add a PC</b> and scan the QR code the PC shows.</div>';
+    const empty = document.createElement('div');
+    empty.className = 'card empty';
+    empty.innerHTML = `<div class="hicon">${ico('qr')}</div><h3>Add your first PC</h3>
+      <p>On the PC, run <code>owndesk pair</code>. Then scan the QR code it shows, or paste its link.</p>`;
+    const go = Object.assign(document.createElement('button'), { className: 'primary', innerHTML: `${ico('plus')}Add a PC`, onclick: () => $('addbtn').click() });
+    empty.append(go);
+    hostsEl.append(empty);
+    add.hidden || (empty.hidden = true);
     return;
   }
+  const online = hosts.filter(h => status[h.id]?.online).length;
+  $('count').textContent = `${hosts.length} paired · ${online} online`;
   for (const h of hosts) {
-    const card = document.createElement('div');
-    card.className = 'host';
-    const dot = document.createElement('div');
     const s = status[h.id];
-    dot.className = 'dot' + (s ? (s.online ? ' on' : ' off') : '');
+    const card = document.createElement('div');
+    card.className = 'card host' + (s && !s.online ? ' off' : '');
+    const icon = document.createElement('div');
+    icon.className = 'hicon'; icon.innerHTML = ico(s?.os === 'android' ? 'phone' : 'monitor');
     const info = document.createElement('div');
     info.className = 'info';
     const name = document.createElement('b'); name.textContent = h.name;
-    const line = document.createElement('span');
-    const where = s ? (s.online ? `online at ${s.address}` : 'offline') : 'checking…';
-    line.textContent = `${where} · ${h.perms.control ? 'control' : 'view only'}${h.perms.unattended ? '' : ' · the PC asks first'} · ${ago(h.last_connected)}`;
-    info.append(name, line);
+    const meta = document.createElement('div'); meta.className = 'meta';
+    meta.append(
+      !s ? chip('Checking', 'wait') : s.online ? chip(`Online · ${s.address}`, 'good') : chip('Offline', 'bad'),
+      h.perms.control ? chip('Control', '', 'pointer') : chip('View only', '', 'eye'),
+      h.perms.unattended ? chip('Unattended', '', 'unlock') : chip('The PC asks first', '', 'shield'),
+    );
+    const when = document.createElement('span'); when.className = 'when'; when.textContent = ago(h.last_connected);
+    info.append(name, meta, when);
     info.onclick = () => connect(h);
     const actions = document.createElement('div');
     actions.className = 'actions';
     const go = Object.assign(document.createElement('button'), { textContent: 'Connect', className: 'primary', onclick: () => connect(h) });
-    const rename = Object.assign(document.createElement('button'), { textContent: 'Rename', onclick: async () => {
+    const rename = Object.assign(document.createElement('button'), { className: 'ghost icon', title: 'Rename', innerHTML: ico('pencil'), onclick: async () => {
       const n = prompt('Name for this PC:', h.name);
       if (n && n.trim()) { await invoke('rename_host', { hostId: h.id, name: n }); render(); }
     } });
-    const forget = Object.assign(document.createElement('button'), { textContent: 'Forget', onclick: async () => {
+    const forget = Object.assign(document.createElement('button'), { className: 'ghost icon', title: 'Forget this PC', innerHTML: ico('trash'), onclick: async () => {
       if (!confirm(`Forget ${h.name}? You will need its QR code to pair again. (To stop this device connecting at all, also remove it on the PC with "owndesk revoke".)`)) return;
       await invoke('forget_host', { hostId: h.id }); render();
     } });
+    rename.setAttribute('aria-label', 'Rename'); forget.setAttribute('aria-label', 'Forget this PC');
     actions.append(go, rename, forget);
-    card.append(dot, info, actions);
+    card.append(icon, info, actions);
     hostsEl.append(card);
   }
 }
@@ -237,7 +258,7 @@ async function pair() {
     const host = await invoke('pair', { link, deviceName: $('devname').value });
     say(`Paired with ${host.name}.`, 'good');
     $('link').value = '';
-    setTimeout(() => { add.hidden = true; say(''); }, 1500);
+    setTimeout(() => { closeAdd(); say(''); }, 1500);
     status[host.id] = { online: true, address: host.addresses[0] };
     render(); probeAll();
   } catch (e) { say(why(e), 'bad'); }
@@ -245,12 +266,23 @@ async function pair() {
 $('pairbtn').onclick = pair;
 $('link').addEventListener('keydown', e => { if (e.key === 'Enter') pair(); });
 
+function closeAdd() {
+  stopCamera();
+  add.hidden = true;
+  $('addbtn').hidden = false;
+  const empty = hostsEl.querySelector('.empty');
+  if (empty) empty.hidden = false;
+}
 $('addbtn').onclick = async () => {
   add.hidden = false;
+  $('addbtn').hidden = true;
+  const empty = hostsEl.querySelector('.empty');
+  if (empty) empty.hidden = true;
   $('devname').value = await invoke('device_name');
-  $('link').focus();
+  add.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  if (!phone) $('link').focus();
 };
-$('cancel').onclick = () => { stopCamera(); add.hidden = true; say(''); };
+$('cancel').onclick = () => { closeAdd(); say(''); };
 
 // A pairing link pasted anywhere on the page opens the Add panel with it.
 document.addEventListener('paste', e => {
@@ -259,6 +291,18 @@ document.addEventListener('paste', e => {
     $('addbtn').click(); $('link').value = text.trim(); e.preventDefault();
   }
 });
+
+// On a phone: the phone's own host (phone.html).
+if (phone) {
+  $('thisphone').hidden = false;
+  $('phonecard').onclick = () => { location.href = 'phone.html'; };
+  $('phonecard').onkeydown = e => { if (e.key === 'Enter') location.href = 'phone.html'; };
+  invoke('phone_host_status').then(s => {
+    $('phonesub').textContent = s.running
+      ? `On · ${s.devices === 1 ? '1 paired device' : `${s.devices} paired devices`}`
+      : 'Off. Tap to set it up.';
+  }).catch(() => {});
+}
 
 render().then(probeAll);
 setInterval(probeAll, 20000);

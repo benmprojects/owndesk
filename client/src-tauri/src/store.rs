@@ -55,7 +55,7 @@ fn write_atomic(path: &PathBuf, bytes: &[u8]) -> Result<()> {
 // ── key protection ──────────────────────────────────────────────────────────
 
 /// Seals the device key for storage (DPAPI on Windows, Keystore on Android).
-fn protect(data: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn protect(data: &[u8]) -> Result<Vec<u8>> {
     #[cfg(windows)]
     return dpapi(data, true);
     #[cfg(target_os = "android")]
@@ -64,7 +64,7 @@ fn protect(data: &[u8]) -> Result<Vec<u8>> {
     return Err(anyhow!("no key protection on this platform: {}", data.len()));
 }
 
-fn unprotect(data: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn unprotect(data: &[u8]) -> Result<Vec<u8>> {
     #[cfg(windows)]
     return dpapi(data, false);
     #[cfg(target_os = "android")]
@@ -222,6 +222,26 @@ pub struct PairingLink {
 }
 
 /// Parses `https://<address>:<port>/#pair=<code>&fp=<fp>&host=<name>&alt=<a>,<b>`.
+/// Undoes %XX escapes (a phone's name in a pairing link may have spaces).
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 pub fn parse_link(text: &str) -> Result<PairingLink> {
     let text = text.trim();
     let rest = text.strip_prefix("https://").ok_or_else(|| anyhow!("that is not an OwnDesk pairing link"))?;
@@ -241,7 +261,7 @@ pub fn parse_link(text: &str) -> Result<PairingLink> {
         match key {
             "pair" => link.code = value.to_string(),
             "fp" => link.fingerprint = value.to_string(),
-            "host" => link.host = value.to_string(),
+            "host" => link.host = percent_decode(value),
             "alt" => link.addresses.extend(value.split(',').filter(|a| !a.is_empty()).map(str::to_string)),
             _ => {}
         }

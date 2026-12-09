@@ -27,8 +27,8 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
-use crate::audit::{self, Event};
-use crate::{consent, store};
+use super::audit::{self, Event};
+use super::{consent, store};
 
 const CHALLENGE_TTL: Duration = Duration::from_secs(60);
 const TOKEN_IDLE: Duration = Duration::from_secs(15 * 60);
@@ -42,7 +42,7 @@ const MAX_PENDING_CHALLENGES: usize = 256;
 pub static FINGERPRINT: OnceLock<String> = OnceLock::new();
 
 fn host_name() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "OwnDesk host".into())
+    store::host_name()
 }
 
 struct Token {
@@ -175,6 +175,7 @@ pub async fn hello() -> Response {
         "host": host_name(),
         "fingerprint": FINGERPRINT.get(),
         "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
     }))
     .into_response()
 }
@@ -317,18 +318,18 @@ pub fn watch_revocations() {
     tokio::spawn(async {
         loop {
             tokio::time::sleep(Duration::from_secs(3)).await;
-            for owner in crate::session::active_owners() {
+            for owner in super::session::active_owners() {
                 if store::find_device(&owner).is_none() {
                     audit::record(Event::Revoked, &format!("ended the sessions of removed device {owner}"));
-                    crate::session::end_device(&owner, "This device was removed on the PC.");
+                    super::session::end_device(&owner, "This device was removed on the PC.");
                     with_state(|s| s.tokens.retain(|_, t| t.device_id != owner));
                 }
             }
             // App-window sessions the window helper streams for the device.
-            for owner in crate::proxied_owners() {
+            for owner in super::proxied_owners() {
                 if store::find_device(&owner).is_none() {
                     audit::record(Event::Revoked, &format!("ended the app-window sessions of removed device {owner}"));
-                    crate::end_proxied(Some(&owner), None).await;
+                    super::end_proxied(Some(&owner), None).await;
                 }
             }
         }

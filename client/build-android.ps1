@@ -3,7 +3,7 @@
 # Needs: Android Studio (for its Java), the Android SDK + NDK, and the Rust
 # Android targets (rustup target add aarch64-linux-android x86_64-linux-android).
 
-param([switch]$Emulator)
+param([switch]$Emulator, [switch]$Debug)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 $env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
@@ -13,24 +13,82 @@ $env:NDK_HOME = $ndk.FullName
 
 if (-not (Test-Path 'src-tauri\gen\android')) { npx tauri android init --ci }
 
-# The Kotlin sources live in android\; put them in the app. (MainActivity asks
-# for Android 17's local-network permission.)
+# The Kotlin sources and resources live in android\; put them in the app.
+# (MainActivity asks for Android 17's local-network permission; HostService
+# and ConsentPrompt are the phone host's Android side.)
 $java = 'src-tauri\gen\android\app\src\main\java\io\github\benmprojects\owndesk'
-Copy-Item 'android\KeystorePlugin.kt', 'android\MainActivity.kt' $java -Force
+Copy-Item 'android\*.kt' $java -Force
+Copy-Item 'android\res\*' 'src-tauri\gen\android\app\src\main\res' -Recurse -Force
 
-# Android 17 blocks connections to the PC on the local network without this.
+# Permissions: Android 17 blocks connections on the local network without
+# ACCESS_LOCAL_NETWORK; the phone host needs a foreground service (with its
+# notification) and may ask to run unrestricted in the background.
 $manifest = 'src-tauri\gen\android\app\src\main\AndroidManifest.xml'
-if (-not (Select-String -Path $manifest -SimpleMatch 'ACCESS_LOCAL_NETWORK' -Quiet)) {
-    $xml = Get-Content $manifest -Raw
-    $xml = $xml.Replace('<uses-permission android:name="android.permission.INTERNET" />',
-        "<uses-permission android:name=`"android.permission.INTERNET`" />`n    <uses-permission android:name=`"android.permission.ACCESS_LOCAL_NETWORK`" />")
-    [IO.File]::WriteAllText((Resolve-Path $manifest), $xml)
+$xml = Get-Content $manifest -Raw
+$internet = '<uses-permission android:name="android.permission.INTERNET" />'
+foreach ($permission in 'ACCESS_LOCAL_NETWORK', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE',
+                        'FOREGROUND_SERVICE_MEDIA_PROJECTION', 'FOREGROUND_SERVICE_MICROPHONE',
+                        'RECORD_AUDIO', 'POST_NOTIFICATIONS',
+                        'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS') {
+    $line = "<uses-permission android:name=`"android.permission.$permission`" />"
+    if (-not $xml.Contains($line)) { $xml = $xml.Replace($internet, "$internet`n    $line") }
 }
+if (-not $xml.Contains('.HostService')) {
+    $service = @'
+        <service
+            android:name=".HostService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Remote access host: keeps this phone reachable by the user's own paired devices" />
+        </service>
+'@
+    $xml = $xml.Replace('</application>', "$service    </application>")
+}
+# The host's service may also share the screen (smooth video).
+$xml = $xml.Replace('android:foregroundServiceType="specialUse">', 'android:foregroundServiceType="specialUse|mediaProjection|microphone">')
+$xml = $xml.Replace('android:foregroundServiceType="specialUse|mediaProjection">', 'android:foregroundServiceType="specialUse|mediaProjection|microphone">')
+# The Accessibility service (screenshots, taps, typing), the screen-sharing
+# prompt and the wake/unlock screen.
+if (-not $xml.Contains('.OwnDeskAccessibility')) {
+    $more = @'
+        <service
+            android:name=".OwnDeskAccessibility"
+            android:exported="false"
+            android:label="OwnDesk"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/owndesk_accessibility" />
+        </service>
+        <activity
+            android:name=".ProjectionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity
+            android:name=".WakeActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+'@
+    $xml = $xml.Replace('</application>', "$more    </application>")
+}
+[IO.File]::WriteAllText((Resolve-Path $manifest), $xml)
 
 # Default: an optimised arm64 build for phones (signed with the debug key; see
 # gen\android\app\build.gradle.kts). Pass -Emulator for a debug x86_64 build.
 if ($Emulator) {
     npx tauri android build --debug --apk --target x86_64
+} elseif ($Debug) {
+    # A debug build for a real phone: slower, but its WebView can be inspected.
+    npx tauri android build --debug --apk --target aarch64
 } else {
     npx tauri android build --apk --target aarch64
 }

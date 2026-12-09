@@ -20,9 +20,13 @@ else's servers.
 - **Sound:** the whole PC's sound, or just one app's.
 - **Link check:** explains the connection in plain words (network, delay,
   lost packets, frame rate, picture quality) and keeps a history per PC.
+- **Your Android phone as a host too:** turn on **This phone** in the app and
+  your other devices can see and control the phone, unlock it with its PIN
+  typed live from the other device, send it files and text, and hear it. See
+  [client/README.md](client/README.md#this-phone-the-phone-as-a-host).
 
 The host runs on Windows 10 (2004 or later) and Windows 11. The app runs on
-Windows and Android.
+Windows and Android, and on Android it can be a host as well.
 
 > OwnDesk is young software. It has been used on a small number of PCs and
 > phones. Read the security notes below before installing it on PCs that
@@ -114,7 +118,7 @@ path if yours is elsewhere.
 | `src/transfer.rs`, `src/clipwin.rs` | Clipboard sync and file transfer |
 | `src/service.rs`, `src/consent.rs`, `src/indicator.rs`, `src/audit.rs` | The service, the consent prompt, the session bar, the event log |
 | `web/index.html` | The viewer page (built into both the host and the app) |
-| `client/` | The Windows and Android app |
+| `client/` | The Windows and Android app (and, in `client/src-tauri/src/phonehost/`, the phone host, which shares `auth.rs`, `store.rs`, `tls.rs` and `audit.rs` with the PC host) |
 
 ## Limits
 

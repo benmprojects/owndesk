@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="owndesk_accessibility_summary">Lets your paired devices see and control this phone</string>
+    <string name="owndesk_accessibility_description">OwnDesk uses this to let devices you paired with this phone (in OwnDesk\'s This phone page) see its screen and tap, swipe and type on it, including entering your PIN at the lock screen when you type it from the other device. It works only while This phone is turned on in OwnDesk, which shows a notification for as long as it is on. OwnDesk never stores what you type.</string>
+</resources>

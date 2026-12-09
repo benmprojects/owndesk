@@ -13,6 +13,7 @@ mod clipwin;
 mod keystore;
 mod link;
 mod net;
+mod phonehost;
 mod store;
 mod transfer;
 
@@ -105,15 +106,28 @@ async fn probe(host_id: String) -> Result<Value, String> {
         let (fingerprint, port) = (host.id.clone(), host.port);
         tries.spawn(async move {
             let reply = net::request(&address, port, &fingerprint, "GET", "/api/hello", None, None, Duration::from_secs(4)).await;
-            (address, reply.map(|r| r.status == 200).unwrap_or(false))
+            let hello = reply.ok().filter(|r| r.status == 200).map(|r| serde_json::from_slice::<Value>(&r.body).unwrap_or_default());
+            (address, hello)
         });
     }
-    while let Some(Ok((address, ok))) = tries.join_next().await {
-        if ok {
-            return Ok(json!({ "online": true, "address": address }));
+    while let Some(Ok((address, hello))) = tries.join_next().await {
+        if let Some(hello) = hello {
+            // "android" for a phone host; older hosts don't say (a PC).
+            let os = hello["os"].as_str().unwrap_or("windows").to_string();
+            return Ok(json!({ "online": true, "address": address, "os": os }));
         }
     }
     Ok(json!({ "online": false }))
+}
+
+/// Android: colours the status and navigation bars to match the page (light
+/// or dark). Elsewhere the window frame follows the system by itself.
+#[tauri::command]
+fn system_bars(dark: bool) {
+    #[cfg(target_os = "android")]
+    let _ = keystore::system_bars(dark);
+    #[cfg(not(target_os = "android"))]
+    let _ = dark;
 }
 
 #[tauri::command]
@@ -290,6 +304,8 @@ pub fn run() {
         if let Ok(dir) = app.path().app_data_dir() {
             store::init_dir(dir);
         }
+        // The phone host comes back on if it was on.
+        phonehost::start_if_enabled();
         Ok(())
     });
     // Desktop only: each remote app in a window of its own.
@@ -299,6 +315,7 @@ pub fn run() {
         probe,
         device_name,
         device_id,
+        system_bars,
         pair,
         sign_in,
         host_request,
@@ -317,7 +334,21 @@ pub fn run() {
         transfer::show_in_folder,
         link::link_probe,
         link::save_link_report,
-        link::link_reports
+        link::link_reports,
+        phonehost::server::phone_host_status,
+        phonehost::server::phone_host_start,
+        phonehost::server::phone_host_stop,
+        phonehost::server::phone_host_pair,
+        phonehost::server::phone_host_devices,
+        phonehost::server::phone_host_revoke,
+        phonehost::server::phone_host_set,
+        phonehost::server::phone_host_rename,
+        phonehost::server::phone_host_log,
+        phonehost::server::phone_battery_status,
+        phonehost::server::phone_battery_ask,
+        phonehost::server::phone_state,
+        phonehost::server::phone_open_settings,
+        phonehost::server::phone_ask_sound
     ]);
     #[cfg(mobile)]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -325,6 +356,7 @@ pub fn run() {
         probe,
         device_name,
         device_id,
+        system_bars,
         pair,
         sign_in,
         host_request,
@@ -338,7 +370,21 @@ pub fn run() {
         transfer::get_files,
         link::link_probe,
         link::save_link_report,
-        link::link_reports
+        link::link_reports,
+        phonehost::server::phone_host_status,
+        phonehost::server::phone_host_start,
+        phonehost::server::phone_host_stop,
+        phonehost::server::phone_host_pair,
+        phonehost::server::phone_host_devices,
+        phonehost::server::phone_host_revoke,
+        phonehost::server::phone_host_set,
+        phonehost::server::phone_host_rename,
+        phonehost::server::phone_host_log,
+        phonehost::server::phone_battery_status,
+        phonehost::server::phone_battery_ask,
+        phonehost::server::phone_state,
+        phonehost::server::phone_open_settings,
+        phonehost::server::phone_ask_sound
     ]);
     builder
         .run(tauri::generate_context!())

@@ -1,0 +1,501 @@
+//! A viewer's session with the phone: a WebRTC peer that sends the phone's
+//! screen as H.264 (made on the Android side, see Streamer.kt) and takes the
+//! viewer's input on a data channel, passing it to the Accessibility service.
+//!
+//! It speaks the PC host's protocol (src/session.rs), so the same viewer works:
+//! the same signalling, the same data-channel messages, plus a few for the
+//! phone ({"t":"nav"}, {"t":"pin"}, {"t":"smooth"} in; {"t":"phone"} out).
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, anyhow};
+use rtc::interceptor::{Attribute, Interceptor, Packet, Slot, StreamInfo, TaggedPacket};
+use rtc::media::Sample;
+use rtc::peer_connection::configuration::media_engine::{MIME_TYPE_H264, MIME_TYPE_OPUS};
+use rtc::rtcp::payload_feedbacks::full_intra_request::FullIntraRequest;
+use rtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
+use rtc::rtp_transceiver::rtp_sender::{
+    RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind,
+};
+use rtc::sansio::Protocol;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use webrtc::data_channel::{DataChannel, DataChannelEvent};
+use webrtc::media_stream::MediaStreamTrack;
+use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
+use webrtc::media_stream::track_local::{TrackLocal, TrackLocalEvent};
+use webrtc::peer_connection::{
+    MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
+    RTCIceGatheringState, RTCPeerConnectionState, RTCSessionDescription, Registry, register_default_interceptors,
+};
+use webrtc::runtime::{Runtime, default_runtime};
+
+use super::audit::{self, Event};
+use super::bridge;
+
+fn runtime() -> Arc<dyn Runtime> {
+    static RUNTIME: OnceLock<Arc<dyn Runtime>> = OnceLock::new();
+    Arc::clone(RUNTIME.get_or_init(|| default_runtime().expect("tokio runtime feature enabled")))
+}
+
+/// Lets the viewer's keyframe requests (PLI and FIR) through to this program
+/// (as in the PC host's session.rs).
+#[derive(Default)]
+struct KeyframeRequestForwarder {
+    read_queue: VecDeque<TaggedPacket>,
+    write_queue: VecDeque<TaggedPacket>,
+}
+
+impl Protocol<TaggedPacket, TaggedPacket, ()> for KeyframeRequestForwarder {
+    type Rout = TaggedPacket;
+    type Wout = TaggedPacket;
+    type Eout = ();
+    type Error = rtc::shared::error::Error;
+    type Time = Instant;
+
+    fn handle_read(&mut self, mut msg: TaggedPacket) -> Result<(), Self::Error> {
+        if let Packet::Rtcp(packets) = &msg.message.packet {
+            let requests: Vec<Box<dyn rtc::rtcp::Packet>> = packets
+                .iter()
+                .filter(|packet| {
+                    let payload = packet.as_any();
+                    payload.is::<PictureLossIndication>() || payload.is::<FullIntraRequest>()
+                })
+                .cloned()
+                .collect();
+            if requests.is_empty() {
+                return Ok(());
+            }
+            msg.message.packet = Packet::Rtcp(requests);
+            msg.message.add(Attribute::DeliverToApplication);
+        }
+        self.read_queue.push_back(msg);
+        Ok(())
+    }
+
+    fn poll_read(&mut self) -> Option<Self::Rout> {
+        self.read_queue.pop_front()
+    }
+
+    fn handle_write(&mut self, msg: TaggedPacket) -> Result<(), Self::Error> {
+        self.write_queue.push_back(msg);
+        Ok(())
+    }
+
+    fn poll_write(&mut self) -> Option<Self::Wout> {
+        self.write_queue.pop_front()
+    }
+}
+
+impl Interceptor for KeyframeRequestForwarder {
+    fn bind_local_stream(&mut self, _info: &StreamInfo) {}
+    fn unbind_local_stream(&mut self, _info: &StreamInfo) {}
+    fn bind_remote_stream(&mut self, _info: &StreamInfo) {}
+    fn unbind_remote_stream(&mut self, _info: &StreamInfo) {}
+}
+
+/// Who a session belongs to.
+pub struct Owner {
+    pub device_id: String,
+    pub name: String,
+    /// False for a view-only device: its input is dropped.
+    pub control: bool,
+}
+
+/// Ends a session; carries the reason shown to the viewer.
+type Done = mpsc::Sender<&'static str>;
+
+struct Active {
+    done: Done,
+    device_id: String,
+}
+
+/// The sessions streaming now: one device at a time, one session each.
+static ACTIVE: Mutex<Vec<Active>> = Mutex::new(Vec::new());
+
+fn active() -> std::sync::MutexGuard<'static, Vec<Active>> {
+    ACTIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn any_active() -> bool {
+    !active().is_empty()
+}
+
+/// Devices with a session open right now.
+pub fn active_owners() -> Vec<String> {
+    let mut owners: Vec<String> = active().iter().map(|a| a.device_id.clone()).collect();
+    owners.sort();
+    owners.dedup();
+    owners
+}
+
+fn end_where(which: impl Fn(&Active) -> bool, why: &'static str) {
+    active().retain(|a| {
+        if which(a) {
+            let _ = a.done.try_send(why);
+            false
+        } else {
+            true
+        }
+    });
+}
+
+/// Ends every session of one device (it was removed or changed).
+pub fn end_device(device_id: &str, why: &'static str) {
+    end_where(|a| a.device_id == device_id, why);
+}
+
+/// Ends every session (the host was turned off).
+pub fn end_all() {
+    end_where(|_| true, "This phone stopped letting devices connect.");
+}
+
+struct Handler {
+    control: bool,
+    gathered: mpsc::Sender<()>,
+    connected: mpsc::Sender<()>,
+    done: Done,
+    channel: Arc<Mutex<Option<Arc<dyn DataChannel>>>>,
+}
+
+/// Viewer messages the phone acts on (when the device may control it).
+const CONTROL: &[&str] = &["md", "mm", "mu", "wh", "kd", "ku", "tx", "nav", "pin"];
+
+#[async_trait::async_trait]
+impl PeerConnectionEventHandler for Handler {
+    async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
+        if state == RTCIceGatheringState::Complete {
+            let _ = self.gathered.try_send(());
+        }
+    }
+
+    async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        match state {
+            RTCPeerConnectionState::Connected => {
+                let _ = self.connected.try_send(());
+            }
+            RTCPeerConnectionState::Failed | RTCPeerConnectionState::Disconnected | RTCPeerConnectionState::Closed => {
+                let _ = self.done.try_send("The connection to the phone ended.");
+            }
+            _ => {}
+        }
+    }
+
+    async fn on_data_channel(&self, channel: Arc<dyn DataChannel>) {
+        *self.channel.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&channel));
+        let control = self.control;
+        let done = self.done.clone();
+        runtime().spawn(Box::pin(async move {
+            // The channel is usually open already when it arrives.
+            let _ = channel.send_text(&bridge::state().to_string()).await;
+            while let Some(event) = channel.poll().await {
+                match event {
+                    DataChannelEvent::OnMessage(message) => {
+                        let Ok(value) = serde_json::from_slice::<Value>(&message.data) else { continue };
+                        let kind = value["t"].as_str().unwrap_or("");
+                        match kind {
+                            "bye" => {
+                                let _ = done.try_send("The viewer disconnected.");
+                                break;
+                            }
+                            // Listening is part of viewing, so a view-only device may.
+                            "sound" => bridge::send(&json!({ "op": "sound", "on": value["on"].as_bool().unwrap_or(false) })),
+                            // The viewer asks what the phone can show (when its channel opens).
+                            "state" => {
+                                let _ = channel.send_text(&bridge::state().to_string()).await;
+                                bridge::send(&json!({ "op": "state" }));
+                            }
+                            "smooth" if control => bridge::send(&json!({ "op": "smooth" })),
+                            "wake" if control => bridge::send(&json!({ "op": "wake", "unlock": value["unlock"].as_bool().unwrap_or(false) })),
+                            // Input goes to the Accessibility service as it came.
+                            // (A PIN key is passed straight on and never kept.)
+                            k if control && CONTROL.contains(&k) => bridge::send(&json!({ "op": "input", "e": value })),
+                            _ => {}
+                        }
+                    }
+                    // Tell the viewer straight away what the phone can show.
+                    DataChannelEvent::OnOpen => {
+                        let _ = channel.send_text(&bridge::state().to_string()).await;
+                    }
+                    DataChannelEvent::OnClose => break,
+                    _ => {}
+                }
+            }
+        }));
+    }
+}
+
+fn video_codec() -> RTCRtpCodecParameters {
+    RTCRtpCodecParameters {
+        rtp_codec: RTCRtpCodec {
+            mime_type: MIME_TYPE_H264.to_owned(),
+            clock_rate: 90000,
+            channels: 0,
+            sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f".to_owned(),
+            rtcp_feedback: vec![],
+        },
+        payload_type: 102,
+        ..Default::default()
+    }
+}
+
+fn audio_codec() -> RTCRtpCodecParameters {
+    RTCRtpCodecParameters {
+        rtp_codec: RTCRtpCodec {
+            mime_type: MIME_TYPE_OPUS.to_owned(),
+            clock_rate: 48000,
+            channels: 2,
+            sdp_fmtp_line: "minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1".to_owned(),
+            rtcp_feedback: vec![],
+        },
+        payload_type: 111,
+        ..Default::default()
+    }
+}
+
+/// This phone's address on the network that reaches `peer` (nothing is sent:
+/// "connecting" a UDP socket only asks the system which interface it would use).
+fn address_towards(peer: std::net::IpAddr) -> Option<std::net::IpAddr> {
+    let bind = if peer.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+    let socket = std::net::UdpSocket::bind(bind).ok()?;
+    socket.connect((peer, 9)).ok()?;
+    socket.local_addr().ok().map(|a| a.ip()).filter(|ip| !ip.is_unspecified())
+}
+
+/// Answers a viewer's WebRTC offer and streams the phone's screen once connected.
+/// `peer` is the viewer's address: video is offered only on the network that
+/// reaches it. (A phone has several at once, Wi-Fi, a VPN and mobile data, and
+/// answering on another one than the viewer chose stalls the connection.)
+pub async fn create(offer: RTCSessionDescription, owner: Owner, peer: std::net::IpAddr) -> Result<RTCSessionDescription> {
+    let video = video_codec();
+    let mut media_engine = MediaEngine::default();
+    media_engine.register_codec(video.clone(), RtpCodecKind::Video)?;
+    media_engine.register_codec(audio_codec(), RtpCodecKind::Audio)?;
+    let registry = register_default_interceptors(Registry::new(), &mut media_engine)?;
+    let registry = registry.with(Slot::from(14_000), KeyframeRequestForwarder::default());
+
+    let (gathered_tx, mut gathered_rx) = mpsc::channel::<()>(1);
+    let (connected_tx, mut connected_rx) = mpsc::channel::<()>(1);
+    let (done_tx, mut done_rx) = mpsc::channel::<&'static str>(4);
+    let channel: Arc<Mutex<Option<Arc<dyn DataChannel>>>> = Default::default();
+    let handler = Arc::new(Handler {
+        control: owner.control,
+        gathered: gathered_tx,
+        connected: connected_tx,
+        done: done_tx.clone(),
+        channel: Arc::clone(&channel),
+    });
+
+    let peer = PeerConnectionBuilder::new()
+        .with_configuration(RTCConfigurationBuilder::new().build())
+        .with_media_engine(media_engine)
+        .with_interceptor_registry(registry)
+        .with_handler(handler)
+        .with_runtime(runtime())
+        .with_udp_addrs(vec![match address_towards(peer) {
+            Some(std::net::IpAddr::V4(ip)) => format!("{ip}:0"),
+            Some(std::net::IpAddr::V6(ip)) => format!("[{ip}]:0"),
+            None => "0.0.0.0:0".to_string(),
+        }])
+        .build()
+        .await?;
+
+    let ssrc = rand::random::<u32>();
+    let track = Arc::new(TrackLocalStaticSample::new(
+        Instant::now(),
+        MediaStreamTrack::new(
+            "owndesk".to_string(),
+            "owndesk-video".to_string(),
+            "owndesk-video".to_string(),
+            RtpCodecKind::Video,
+            vec![RTCRtpEncodingParameters {
+                rtp_coding_parameters: RTCRtpCodingParameters { ssrc: Some(ssrc), ..Default::default() },
+                codec: video.rtp_codec.clone(),
+                ..Default::default()
+            }],
+        ),
+    )?);
+    let sender = peer.add_track(Arc::clone(&track) as Arc<dyn TrackLocal>).await?;
+
+    // The phone's sound, sent while the viewer has it on (smooth video only).
+    let audio_ssrc = rand::random::<u32>();
+    let audio_track = Arc::new(TrackLocalStaticSample::new(
+        Instant::now(),
+        MediaStreamTrack::new(
+            "owndesk-audio".to_string(),
+            "owndesk-audio".to_string(),
+            "owndesk-audio".to_string(),
+            RtpCodecKind::Audio,
+            vec![RTCRtpEncodingParameters {
+                rtp_coding_parameters: RTCRtpCodingParameters { ssrc: Some(audio_ssrc), ..Default::default() },
+                codec: audio_codec().rtp_codec.clone(),
+                ..Default::default()
+            }],
+        ),
+    )?);
+    let audio_sender = peer.add_track(Arc::clone(&audio_track) as Arc<dyn TrackLocal>).await?;
+
+    peer.set_remote_description(offer).await?;
+    let answer = peer.create_answer(None).await?;
+    peer.set_local_description(answer).await?;
+    let _ = tokio::time::timeout(Duration::from_secs(5), gathered_rx.recv()).await;
+    let local = peer.local_description().await.ok_or_else(|| anyhow!("no local description was generated"))?;
+
+    // One device at a time; the same device opening it again replaces its
+    // earlier session.
+    end_where(|_| true, "Another device connected to this phone.");
+    active().push(Active { done: done_tx.clone(), device_id: owner.device_id.clone() });
+
+    tokio::spawn(async move {
+        let mine = done_tx.clone();
+        let mut why = "The session ended.";
+        let outcome = async {
+            tokio::select! {
+                _ = connected_rx.recv() => {}
+                reason = done_rx.recv() => {
+                    why = reason.unwrap_or(why);
+                    return Ok(());
+                }
+                _ = tokio::time::sleep(Duration::from_secs(30)) => {
+                    return Err(anyhow!("viewer did not connect within 30 seconds"));
+                }
+            }
+            audit::record(
+                Event::SessionStarted,
+                &format!("\"{}\" ({}) is {} this phone", owner.name, owner.device_id, if owner.control { "controlling" } else { "viewing" }),
+            );
+            let payload_type = sender
+                .get_parameters()
+                .await?
+                .rtp_parameters
+                .codecs
+                .first()
+                .map(|codec| codec.payload_type)
+                .ok_or_else(|| anyhow!("the viewer's browser did not accept H.264"))?;
+
+            let audio_payload = audio_sender
+                .get_parameters()
+                .await
+                .ok()
+                .and_then(|p| p.rtp_parameters.codecs.first().map(|c| c.payload_type));
+            let mut frames = bridge::frames();
+            let mut sound = bridge::sound();
+            let mut events = bridge::events();
+            let mut sound_on = false;
+            bridge::send(&json!({ "op": "start" }));
+            bridge::send(&json!({ "op": "keyframe" }));
+            bridge::send(&json!({ "op": "state" }));
+
+            // The viewer's keyframe requests go to the phone's encoder.
+            let feedback = Arc::clone(&track);
+            let feedback_task = tokio::spawn(async move {
+                while let Some(TrackLocalEvent::OnRtcpPacket(_)) = feedback.poll().await {
+                    bridge::send(&json!({ "op": "keyframe" }));
+                }
+            });
+
+            let say = |message: Value| {
+                let open = channel.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                async move {
+                    if let Some(open) = open {
+                        let _ = open.send_text(&message.to_string()).await;
+                    }
+                }
+            };
+            say(bridge::state()).await;
+
+            let mut info_tick = tokio::time::interval(Duration::from_secs(5));
+            let (mut frames_sent, mut counted_since) = (0u32, Instant::now());
+            let mut last_pts: Option<u64> = None;
+            let result = loop {
+                tokio::select! {
+                    reason = done_rx.recv() => {
+                        why = reason.unwrap_or(why);
+                        break Ok(());
+                    }
+                    event = events.recv() => {
+                        let Ok(event) = event else { continue };
+                        match event["t"].as_str() {
+                            // Sound started or stopped on the phone: tell the viewer as the PC does.
+                            Some("audio") => {
+                                sound_on = event["on"] == true;
+                                let mut notice = json!({ "t": "sound", "on": sound_on });
+                                if let Some(why) = event["why"].as_str() {
+                                    notice["why"] = json!(why);
+                                }
+                                say(notice).await;
+                            }
+                            Some("saved") => {}
+                            _ => say(event).await,
+                        }
+                    }
+                    packet = sound.recv() => {
+                        let (Ok(packet), Some(payload_type)) = (packet, audio_payload) else { continue };
+                        let sample = Sample { data: packet, duration: Duration::from_millis(20), ..Sample::new(Instant::now()) };
+                        let _ = audio_track.sample_writer(audio_ssrc, payload_type).write_sample(&sample).await;
+                    }
+                    _ = info_tick.tick() => {
+                        let seconds = counted_since.elapsed().as_secs_f64().max(0.5);
+                        let state = bridge::state();
+                        let smooth = state["mode"] == "smooth";
+                        let notice = json!({
+                            "t": "info",
+                            "encoder": "the phone's hardware encoder",
+                            "sent_fps": (f64::from(frames_sent) / seconds * 10.0).round() / 10.0,
+                            "target_fps": if smooth { 30 } else { 1 },
+                            "target_kbps": 6000,
+                            "sound": sound_on,
+                            "phone": state["mode"],
+                            "bridge": bridge::status(),
+                        });
+                        (frames_sent, counted_since) = (0, Instant::now());
+                        say(notice).await;
+                        // And the phone's state again, in case the viewer missed it.
+                        say(state).await;
+                    }
+                    frame = frames.recv() => {
+                        let frame = match frame {
+                            Ok(frame) => frame,
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                bridge::send(&json!({ "op": "keyframe" }));
+                                continue;
+                            }
+                            Err(_) => break Ok(()),
+                        };
+                        let duration = match last_pts {
+                            Some(last) if frame.pts_us > last => Duration::from_micros((frame.pts_us - last).min(2_000_000)),
+                            _ => Duration::from_millis(33),
+                        };
+                        last_pts = Some(frame.pts_us);
+                        let sample = Sample { data: frame.data.clone(), duration, ..Sample::new(Instant::now()) };
+                        frames_sent += 1;
+                        let _ = track.sample_writer(ssrc, payload_type).write_sample(&sample).await;
+                    }
+                }
+            };
+            feedback_task.abort();
+            result
+        }
+        .await;
+        if let Err(e) = outcome {
+            eprintln!("phone session ended: {e:#}");
+        }
+        audit::record(Event::SessionEnded, &format!("\"{}\" ({})", owner.name, owner.device_id));
+        active().retain(|a| !a.done.same_channel(&mine));
+        if !any_active() {
+            bridge::send(&json!({ "op": "sound", "on": false }));
+            bridge::send(&json!({ "op": "stop" }));
+        }
+        let open = channel.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(open) = open {
+            let notice = json!({ "t": "end", "why": why }).to_string();
+            if open.send_text(&notice).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+        let _ = peer.close().await;
+    });
+    Ok(local)
+}

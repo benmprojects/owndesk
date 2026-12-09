@@ -12,6 +12,9 @@
 //! terminal) use `%ProgramData%\owndesk`, locked to Administrators and
 //! SYSTEM. An ordinary user's host uses `%LOCALAPPDATA%\owndesk`. Setting
 //! `OWNDESK_DATA` overrides both, for testing.
+//!
+//! The phone app shares this file (as `phonehost::store`): there the folder,
+//! the host's name and the key sealing come from `set_platform`.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -24,7 +27,40 @@ use serde::{Deserialize, Serialize};
 
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
+/// What a host on another platform (the phone app) supplies: its data folder,
+/// its name, and how to seal and unseal the host key.
+pub struct Platform {
+    pub data_dir: PathBuf,
+    pub host_name: fn() -> String,
+    pub seal: fn(&[u8]) -> Result<Vec<u8>>,
+    pub unseal: fn(&[u8]) -> Result<Vec<u8>>,
+}
+
+static PLATFORM: OnceLock<Platform> = OnceLock::new();
+
+/// Phone app: call once, before anything else touches the store.
+#[allow(dead_code)]
+pub fn set_platform(platform: Platform) {
+    let _ = std::fs::create_dir_all(&platform.data_dir);
+    let _ = PLATFORM.set(platform);
+}
+
+/// The name devices see for this host (the PC's computer name).
+pub fn host_name() -> String {
+    if let Some(p) = PLATFORM.get() {
+        return (p.host_name)();
+    }
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "OwnDesk host".into())
+}
+
 /// Whether this process runs elevated (or as LocalSystem).
+#[cfg(not(windows))]
+pub fn is_elevated() -> bool {
+    false
+}
+
+/// Whether this process runs elevated (or as LocalSystem).
+#[cfg(windows)]
 pub fn is_elevated() -> bool {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
@@ -67,6 +103,9 @@ pub fn machine_wide() -> bool {
 /// The data folder, created (and locked down, if machine-wide) on first use.
 pub fn data_dir() -> &'static Path {
     DATA_DIR.get_or_init(|| {
+        if let Some(p) = PLATFORM.get() {
+            return p.data_dir.clone();
+        }
         let dir = if let Some(dir) = std::env::var_os("OWNDESK_DATA") {
             PathBuf::from(dir)
         } else if machine_wide() {
@@ -88,6 +127,9 @@ pub fn data_dir() -> &'static Path {
 /// Restricts a folder (and everything created in it) to Administrators and
 /// SYSTEM. The folder holds the host's private key and the device list.
 pub fn lock_down(dir: &Path) {
+    if cfg!(not(windows)) {
+        return;
+    }
     let _ = std::process::Command::new("icacls")
         .arg(dir)
         .args([
@@ -147,13 +189,25 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// processes on this PC can decrypt; the folder ACL limits it to admins), user
 /// scope otherwise.
 pub fn protect(plain: &[u8]) -> Result<Vec<u8>> {
+    if let Some(p) = PLATFORM.get() {
+        return (p.seal)(plain);
+    }
     dpapi(plain, true)
 }
 
 pub fn unprotect(sealed: &[u8]) -> Result<Vec<u8>> {
+    if let Some(p) = PLATFORM.get() {
+        return (p.unseal)(sealed);
+    }
     dpapi(sealed, false)
 }
 
+#[cfg(not(windows))]
+fn dpapi(_data: &[u8], _seal: bool) -> Result<Vec<u8>> {
+    bail!("no way to seal the host key on this platform (set_platform was not called)")
+}
+
+#[cfg(windows)]
 fn dpapi(data: &[u8], seal: bool) -> Result<Vec<u8>> {
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
     use windows::Win32::Security::Cryptography::{

@@ -8,7 +8,14 @@ package io.github.benmprojects.owndesk
 // generated Android project (gen/android/app/src/main/java/io/github/benmprojects/owndesk).
 
 import android.app.Activity
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import org.json.JSONObject
 import android.provider.OpenableColumns
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -94,6 +101,155 @@ class KeystorePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(ret)
         } catch (e: Exception) {
             invoke.reject(e.message ?: "could not read the file's name")
+        }
+    }
+
+    // Not about keys either: light or dark system bars to match the page.
+    // The bars are see-through; the app's own view shows behind them.
+    @Command
+    fun systemBars(invoke: Invoke) {
+        val dark = invoke.parseArgs(KeystoreData::class.java).data == "dark"
+        activity.runOnUiThread {
+            MainActivity.paintBars(activity, dark)
+            invoke.resolve(JSObject())
+        }
+    }
+
+    // ── the phone host (phonehost/ in the Rust code) ──────────────────────────
+
+    private fun reply(invoke: Invoke, text: String) {
+        val ret = JSObject()
+        ret.put("data", text)
+        invoke.resolve(ret)
+    }
+
+    // The phone's own name (Settings > About phone), else maker and model.
+    @Command
+    fun deviceInfo(invoke: Invoke) {
+        fun usable(name: String?) = name?.trim()?.takeIf { it.isNotEmpty() && !it.equals("error", true) && !it.equals("unknown", true) }
+        val resolver = activity.contentResolver
+        val own = usable(try { Settings.Global.getString(resolver, Settings.Global.DEVICE_NAME) } catch (_: Exception) { null })
+            ?: usable(try { Settings.System.getString(resolver, "device_name") } catch (_: Exception) { null })
+            ?: usable(try { Settings.Secure.getString(resolver, "bluetooth_name") } catch (_: Exception) { null })
+        val model = Build.MANUFACTURER.replaceFirstChar { it.uppercase() } + " " + Build.MODEL
+        reply(invoke, own ?: model)
+    }
+
+    // The phone's IPv4 addresses, by network (wlan0 for Wi-Fi, tun0 for a VPN
+    // such as Tailscale): a JSON list of {name, ip}.
+    @Command
+    fun addresses(invoke: Invoke) {
+        val list = org.json.JSONArray()
+        try {
+            for (nic in java.net.NetworkInterface.getNetworkInterfaces()) {
+                if (!nic.isUp || nic.isLoopback) continue
+                for (address in nic.inetAddresses) {
+                    if (address is java.net.Inet4Address) {
+                        list.put(JSONObject().put("name", nic.name).put("ip", address.hostAddress))
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        reply(invoke, list.toString())
+    }
+
+    // Starts (or updates) and stops the foreground service that keeps the
+    // app alive while the host is on.
+    @Command
+    fun hostService(invoke: Invoke) {
+        val args = JSONObject(invoke.parseArgs(KeystoreData::class.java).data)
+        activity.runOnUiThread {
+            try {
+                if (args.optBoolean("on")) {
+                    if (Build.VERSION.SDK_INT >= 33 &&
+                        activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                        activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4712)
+                    }
+                    HostService.start(activity, args.optString("text"))
+                } else {
+                    HostService.stop(activity)
+                }
+                reply(invoke, "ok")
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "could not start the background service")
+            }
+        }
+    }
+
+    // Asks the person holding the phone to allow a device; answers "allow",
+    // "deny" or "timeout".
+    @Command
+    fun askConsent(invoke: Invoke) {
+        val args = JSONObject(invoke.parseArgs(KeystoreData::class.java).data)
+        activity.runOnUiThread {
+            ConsentPrompt.ask(activity, args.optString("device"), args.optBoolean("control"), args.optInt("timeout", 30)) {
+                reply(invoke, it)
+            }
+        }
+    }
+
+    // Whether Android may stop OwnDesk in the background to save battery
+    // ("restricted") or not ("unrestricted").
+    @Command
+    fun batteryStatus(invoke: Invoke) {
+        val power = activity.getSystemService(PowerManager::class.java)
+        reply(invoke, if (power.isIgnoringBatteryOptimizations(activity.packageName)) "unrestricted" else "restricted")
+    }
+
+    // Asks Android to let OwnDesk run in the background (a system prompt).
+    @Command
+    fun askBattery(invoke: Invoke) {
+        activity.runOnUiThread {
+            try {
+                activity.startActivity(
+                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + activity.packageName))
+                )
+                reply(invoke, "asked")
+            } catch (e: Exception) {
+                activity.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                reply(invoke, "settings")
+            }
+        }
+    }
+
+    // The local link to the Rust side for video and input (Bridge.kt).
+    @Command
+    fun bridgeConnect(invoke: Invoke) {
+        val args = JSONObject(invoke.parseArgs(KeystoreData::class.java).data)
+        Bridge.connect(activity, args.getInt("port"), args.getString("token"))
+        reply(invoke, "ok")
+    }
+
+    // Opens the settings page the This phone page points to.
+    @Command
+    fun openSettings(invoke: Invoke) {
+        val which = invoke.parseArgs(KeystoreData::class.java).data
+        activity.runOnUiThread {
+            try {
+                val intent = when (which) {
+                    "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                    else -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + activity.packageName))
+                }
+                activity.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                reply(invoke, "ok")
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "could not open settings")
+            }
+        }
+    }
+
+    // What the This phone page shows about the picture and control.
+    @Command
+    fun phoneState(invoke: Invoke) {
+        reply(invoke, PhoneState.read(activity).put("sound", AudioCapture.allowed(activity)).toString())
+    }
+
+    // Asks for permission to capture the phone's sound (Android's prompt).
+    @Command
+    fun askSound(invoke: Invoke) {
+        activity.runOnUiThread {
+            activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 4714)
+            reply(invoke, "asked")
         }
     }
 }

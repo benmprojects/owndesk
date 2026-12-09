@@ -28,3 +28,4 @@
 
 # Logs and local data
 *.log
+client/.preview/
