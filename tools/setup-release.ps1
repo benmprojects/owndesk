@@ -13,7 +13,8 @@ New-Item -ItemType Directory -Force $keys | Out-Null
 
 # 1. The update signing key (signs the update description the apps check).
 $updateKey = Join-Path $keys 'owndesk-update.pem'
-if ((Get-Content client/src-tauri/update-key.txt -Raw).Trim()) {
+$existingKey = (Get-Content client/src-tauri/update-key.txt -Raw -ErrorAction SilentlyContinue)
+if ($existingKey -and $existingKey.Trim()) {
     Write-Host 'update-key.txt already has a key; keeping it.' -ForegroundColor Yellow
 } else {
     node tools/update-key.mjs $updateKey
