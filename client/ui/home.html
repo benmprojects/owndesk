@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OwnDesk</title>
+<style>
+  :root { color-scheme: dark; --bg:#111417; --panel:#1b2026; --line:#2c343d; --text:#e7ebef; --dim:#93a0ad; --accent:#4da3ff; --bad:#ff7b72; --good:#3fb950; }
+  * { box-sizing: border-box; }
+  [hidden] { display:none !important; }
+  html, body { margin:0; min-height:100%; background:var(--bg); color:var(--text); font: 15px/1.4 system-ui, "Segoe UI", sans-serif; }
+  button { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:8px 14px; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#05192d; font-weight:600; }
+  input, textarea { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:9px 12px; width:100%; }
+  main { max-width:760px; margin:0 auto; padding:24px 20px 40px; }
+  header { display:flex; align-items:center; gap:12px; margin-bottom:20px; }
+  header h1 { font-size:22px; margin:0; flex:1; }
+  .hint { color:var(--dim); font-size:13px; }
+  #hosts { display:grid; gap:10px; }
+  .host { display:flex; align-items:center; gap:14px; padding:14px 16px; background:var(--panel); border:1px solid var(--line); border-radius:10px; }
+  .host:hover { border-color:var(--accent); }
+  .host .dot { width:10px; height:10px; border-radius:50%; background:var(--dim); flex:none; }
+  .host .dot.on { background:var(--good); } .host .dot.off { background:var(--bad); }
+  .host .info { flex:1; min-width:0; cursor:pointer; }
+  .host .info b { display:block; font-size:16px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .host .info span { color:var(--dim); font-size:13px; }
+  .host .actions { display:flex; gap:6px; }
+  .host .actions button { padding:6px 10px; font-size:13px; }
+  .empty { padding:28px; text-align:center; color:var(--dim); border:1px dashed var(--line); border-radius:10px; }
+  code { background:var(--panel); padding:1px 6px; border-radius:4px; }
+  #add { margin-top:24px; padding:18px; background:var(--panel); border:1px solid var(--line); border-radius:10px; }
+  #add h2 { font-size:17px; margin:0 0 6px; }
+  .ways { display:flex; gap:8px; flex-wrap:wrap; margin:14px 0; }
+  #camera { position:relative; margin-bottom:12px; }
+  #camera video { width:100%; max-height:360px; background:#000; border-radius:8px; }
+  label { display:block; color:var(--dim); font-size:13px; margin:12px 0 4px; }
+  .row { display:flex; gap:8px; }
+  #msg { min-height:1.4em; margin-top:12px; }
+  #msg.bad { color:var(--bad); } #msg.good { color:var(--good); }
+  /* Phones: actions go under the name, buttons share the width. */
+  @media (max-width:560px) {
+    main { padding:16px 12px 32px; }
+    .host { flex-wrap:wrap; }
+    .host .info { flex-basis:calc(100% - 30px); }
+    .host .actions { flex-basis:100%; }
+    .host .actions button { flex:1; padding:9px 6px; }
+    .ways button { flex:1 1 45%; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>OwnDesk</h1>
+    <button id="addbtn" class="primary">Add a PC</button>
+  </header>
+
+  <div id="hosts"></div>
+
+  <section id="add" hidden>
+    <h2>Add a PC</h2>
+    <div class="hint">On the PC, run <code>owndesk pair</code> (in an administrator terminal to pair with the OwnDesk service), then scan or paste the code it shows.</div>
+    <label for="devname">This device's name (the PC shows it when you connect)</label>
+    <input id="devname" maxlength="48">
+    <div class="ways">
+      <button id="scan">Scan with camera</button>
+      <button id="image">Open a QR code picture</button>
+      <input id="file" type="file" accept="image/*" hidden>
+      <button id="cancel">Cancel</button>
+    </div>
+    <div id="camera" hidden><video id="video" autoplay playsinline muted></video></div>
+    <label for="link">…or paste the pairing link</label>
+    <div class="row">
+      <input id="link" placeholder="https://…/#pair=…" autocomplete="off" spellcheck="false">
+      <button id="pairbtn" class="primary">Pair</button>
+    </div>
+    <div id="msg"></div>
+  </section>
+</main>
+
+<script>
+const { invoke } = window.__TAURI__.core;
+const $ = id => document.getElementById(id);
+const hostsEl = $('hosts'), add = $('add'), msg = $('msg');
+
+function say(text, kind = '') { msg.textContent = text; msg.className = kind; }
+// Command errors arrive as "<status> <message>".
+const why = e => String(e).replace(/^\d+ /, '');
+
+function ago(secs) {
+  if (!secs) return 'never connected';
+  const d = Date.now() / 1000 - secs;
+  if (d < 60) return 'connected just now';
+  if (d < 3600) return `connected ${Math.round(d / 60)} min ago`;
+  if (d < 86400) return `connected ${Math.round(d / 3600)} h ago`;
+  return `connected ${Math.round(d / 86400)} days ago`;
+}
+
+const status = {};
+async function render() {
+  const hosts = await invoke('list_hosts');
+  hostsEl.textContent = '';
+  if (!hosts.length) {
+    hostsEl.innerHTML = '<div class="empty">No PCs yet. Choose <b>Add a PC</b> and scan the QR code the PC shows.</div>';
+    return;
+  }
+  for (const h of hosts) {
+    const card = document.createElement('div');
+    card.className = 'host';
+    const dot = document.createElement('div');
+    const s = status[h.id];
+    dot.className = 'dot' + (s ? (s.online ? ' on' : ' off') : '');
+    const info = document.createElement('div');
+    info.className = 'info';
+    const name = document.createElement('b'); name.textContent = h.name;
+    const line = document.createElement('span');
+    const where = s ? (s.online ? `online at ${s.address}` : 'offline') : 'checking…';
+    line.textContent = `${where} · ${h.perms.control ? 'control' : 'view only'}${h.perms.unattended ? '' : ' · the PC asks first'} · ${ago(h.last_connected)}`;
+    info.append(name, line);
+    info.onclick = () => connect(h);
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    const go = Object.assign(document.createElement('button'), { textContent: 'Connect', className: 'primary', onclick: () => connect(h) });
+    const rename = Object.assign(document.createElement('button'), { textContent: 'Rename', onclick: async () => {
+      const n = prompt('Name for this PC:', h.name);
+      if (n && n.trim()) { await invoke('rename_host', { hostId: h.id, name: n }); render(); }
+    } });
+    const forget = Object.assign(document.createElement('button'), { textContent: 'Forget', onclick: async () => {
+      if (!confirm(`Forget ${h.name}? You will need its QR code to pair again. (To stop this device connecting at all, also remove it on the PC with "owndesk revoke".)`)) return;
+      await invoke('forget_host', { hostId: h.id }); render();
+    } });
+    actions.append(go, rename, forget);
+    card.append(dot, info, actions);
+    hostsEl.append(card);
+  }
+}
+
+async function probeAll() {
+  const hosts = await invoke('list_hosts');
+  await Promise.all(hosts.map(async h => { status[h.id] = await invoke('probe', { hostId: h.id }).catch(() => ({ online: false })); }));
+  render();
+}
+
+function connect(h) {
+  location.href = `index.html?host=${encodeURIComponent(h.id)}`;
+}
+
+// ── adding a PC ──────────────────────────────────────────────────────────────
+let stream = null, scanTimer = null;
+const canvas = document.createElement('canvas');
+
+function stopCamera() {
+  clearInterval(scanTimer); scanTimer = null;
+  stream?.getTracks().forEach(t => t.stop()); stream = null;
+  $('camera').hidden = true;
+}
+
+// Greyscale pixels of a picture, at most `max` wide, for the QR decoder.
+function grey(source, w, h, max) {
+  const scale = Math.min(1, max / w);
+  canvas.width = Math.round(w * scale); canvas.height = Math.round(h * scale);
+  const g = canvas.getContext('2d', { willReadFrequently: true });
+  g.drawImage(source, 0, 0, canvas.width, canvas.height);
+  const rgba = g.getImageData(0, 0, canvas.width, canvas.height).data;
+  const out = new Uint8Array(canvas.width * canvas.height);
+  for (let i = 0, j = 0; j < out.length; i += 4, j++) out[j] = (rgba[i] * 77 + rgba[i + 1] * 150 + rgba[i + 2] * 29) >> 8;
+  return { pixels: out, width: canvas.width };
+}
+
+const decode = ({ pixels, width }) => invoke('decode_qr', pixels, { headers: { 'x-width': String(width) } });
+
+async function found(text) {
+  stopCamera();
+  $('link').value = text;
+  await pair();
+}
+
+// On a phone, the native scanner (camera app overlay) is much better than a
+// WebView camera feed.
+const phone = /Android|iPhone|iPad/.test(navigator.userAgent);
+
+async function nativeScan() {
+  say('');
+  try {
+    const perm = await invoke('plugin:barcode-scanner|request_permissions').catch(() => null);
+    if (perm && perm.camera && perm.camera !== 'granted') return say('OwnDesk needs the camera to scan the code. Allow it in Settings, or paste the link instead.', 'bad');
+    const result = await invoke('plugin:barcode-scanner|scan', { formats: ['QR_CODE'], windowed: false });
+    if (result?.content) await found(result.content);
+  } catch (e) {
+    if (!/cancel/i.test(String(e))) say(`Could not scan: ${why(e)}`, 'bad');
+  }
+}
+
+$('scan').onclick = async () => {
+  if (phone) return nativeScan();
+  say('');
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 } } });
+  } catch (e) { return say(`Could not open the camera: ${e.message}`, 'bad'); }
+  const video = $('video');
+  video.srcObject = stream;
+  $('camera').hidden = false;
+  say('Hold the QR code up to the camera…');
+  let busy = false;
+  scanTimer = setInterval(async () => {
+    if (busy || !video.videoWidth) return;
+    busy = true;
+    try {
+      const text = await decode(grey(video, video.videoWidth, video.videoHeight, 800));
+      if (text) await found(text);
+    } catch {} finally { busy = false; }
+  }, 300);
+};
+
+$('image').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const file = $('file').files[0];
+  $('file').value = '';
+  if (!file) return;
+  try {
+    const bitmap = await createImageBitmap(file);
+    // Try full detail first, then smaller (large photos decode better shrunk).
+    for (const max of [1600, 900]) {
+      const text = await decode(grey(bitmap, bitmap.width, bitmap.height, max));
+      if (text) return found(text);
+    }
+    say('No QR code found in that picture.', 'bad');
+  } catch (e) { say(`Could not read that picture: ${e.message}`, 'bad'); }
+};
+
+async function pair() {
+  const link = $('link').value.trim();
+  if (!link) return say('Scan the code or paste the link first.', 'bad');
+  say('Pairing…');
+  try {
+    const host = await invoke('pair', { link, deviceName: $('devname').value });
+    say(`Paired with ${host.name}.`, 'good');
+    $('link').value = '';
+    setTimeout(() => { add.hidden = true; say(''); }, 1500);
+    status[host.id] = { online: true, address: host.addresses[0] };
+    render(); probeAll();
+  } catch (e) { say(why(e), 'bad'); }
+}
+$('pairbtn').onclick = pair;
+$('link').addEventListener('keydown', e => { if (e.key === 'Enter') pair(); });
+
+$('addbtn').onclick = async () => {
+  add.hidden = false;
+  $('devname').value = await invoke('device_name');
+  $('link').focus();
+};
+$('cancel').onclick = () => { stopCamera(); add.hidden = true; say(''); };
+
+// A pairing link pasted anywhere on the page opens the Add panel with it.
+document.addEventListener('paste', e => {
+  const text = e.clipboardData?.getData('text') || '';
+  if (/^https:\/\/.+#pair=/.test(text.trim()) && document.activeElement !== $('link')) {
+    $('addbtn').click(); $('link').value = text.trim(); e.preventDefault();
+  }
+});
+
+render().then(probeAll);
+setInterval(probeAll, 20000);
+</script>
+</body>
+</html>

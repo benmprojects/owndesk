@@ -1,0 +1,94 @@
+//! The audit trail: every pairing, sign-in, refusal, session and revocation is
+//! written to `audit.log` in the data folder (one JSON line each) and to the
+//! Windows Application event log under the source "owndesk".
+//!
+//! `install-service` registers the event source against EventCreate.exe,
+//! whose message table shows the text as-is for event ids 1–1000. Without
+//! that registration Windows still records the event, with a note that the
+//! description could not be found.
+
+use std::io::Write;
+
+use windows::Win32::System::EventLog::{
+    DeregisterEventSource, EVENTLOG_INFORMATION_TYPE, EVENTLOG_WARNING_TYPE, REPORT_EVENT_TYPE,
+    RegisterEventSourceW, ReportEventW,
+};
+use windows::core::{PCWSTR, w};
+
+use crate::store;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Event {
+    Paired,
+    PairingFailed,
+    SignedIn,
+    SignInFailed,
+    LockedOut,
+    ConsentGiven,
+    ConsentRefused,
+    SessionStarted,
+    SessionEnded,
+    Revoked,
+    Changed,
+    Refused,
+    FileReceived,
+    FileSent,
+}
+
+impl Event {
+    fn id(self) -> u32 {
+        match self {
+            Event::Paired => 100,
+            Event::PairingFailed => 101,
+            Event::SignedIn => 110,
+            Event::SignInFailed => 111,
+            Event::LockedOut => 112,
+            Event::ConsentGiven => 120,
+            Event::ConsentRefused => 121,
+            Event::SessionStarted => 130,
+            Event::SessionEnded => 131,
+            Event::Revoked => 140,
+            Event::Changed => 141,
+            Event::Refused => 150,
+            Event::FileReceived => 160,
+            Event::FileSent => 161,
+        }
+    }
+
+    fn warning(self) -> bool {
+        matches!(
+            self,
+            Event::PairingFailed | Event::SignInFailed | Event::LockedOut | Event::ConsentRefused | Event::Refused
+        )
+    }
+}
+
+pub fn record(event: Event, detail: &str) {
+    let line = serde_json::json!({ "time": store::now_secs(), "event": format!("{event:?}"), "detail": detail });
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(store::data_dir().join("audit.log")) {
+        let _ = writeln!(file, "{line}");
+    }
+    if std::env::var_os("OWNDESK_QUIET").is_none() {
+        eprintln!("[audit] {event:?}: {detail}");
+    }
+    let kind: REPORT_EVENT_TYPE = if event.warning() { EVENTLOG_WARNING_TYPE } else { EVENTLOG_INFORMATION_TYPE };
+    let text: Vec<u16> = format!("owndesk {event:?}: {detail}").encode_utf16().chain([0]).collect();
+    unsafe {
+        if let Ok(source) = RegisterEventSourceW(PCWSTR::null(), w!("owndesk")) {
+            let strings = [PCWSTR(text.as_ptr())];
+            let _ = ReportEventW(source, kind, 0, event.id(), None, 0, Some(&strings), None);
+            let _ = DeregisterEventSource(source);
+        }
+    }
+}
+
+/// Registers the "owndesk" event source (administrator, at install time).
+pub fn register_source() {
+    let key = r"HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\owndesk";
+    let _ = std::process::Command::new("reg")
+        .args(["add", key, "/v", "EventMessageFile", "/t", "REG_EXPAND_SZ", "/d", r"%SystemRoot%\System32\EventCreate.exe", "/f"])
+        .output();
+    let _ = std::process::Command::new("reg")
+        .args(["add", key, "/v", "TypesSupported", "/t", "REG_DWORD", "/d", "7", "/f"])
+        .output();
+}

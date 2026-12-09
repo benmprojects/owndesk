@@ -1,0 +1,1819 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>OwnDesk</title>
+<style>
+  :root { color-scheme: dark; --bg:#111417; --panel:#1b2026; --line:#2c343d; --text:#e7ebef; --dim:#93a0ad; --accent:#4da3ff; --bad:#ff7b72; }
+  * { box-sizing: border-box; }
+  [hidden] { display:none !important; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+    font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overscroll-behavior:none; }
+  button { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--line);
+    border-radius:8px; padding:8px 12px; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  input { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line);
+    border-radius:8px; padding:10px 12px; width:100%; }
+
+  #picker { max-width:640px; margin:0 auto; padding:24px 16px; }
+  #picker h1 { font-size:20px; margin:0 0 4px; }
+  #picker p { color:var(--dim); margin:0 0 16px; }
+  .row { display:flex; gap:8px; margin:6px 0 16px; }
+  #pairbox label { color:var(--dim); font-size:13px; }
+  #toolrow { display:flex; gap:8px; align-items:center; margin-bottom:16px; }
+  #toolrow #who { flex:1; color:var(--dim); font-size:13px; }
+  #toolrow button { padding:6px 10px; }
+  #list { display:grid; gap:8px; }
+  .win { text-align:left; width:100%; padding:12px 14px; }
+  .win b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+  .win span { color:var(--dim); font-size:13px; }
+  .group { color:var(--dim); font-size:12px; text-transform:uppercase; letter-spacing:.05em; margin:8px 0 0; }
+  #msg { color:var(--bad); min-height:1.4em; margin-top:12px; }
+
+  #stage { position:fixed; inset:0; display:none; flex-direction:column; background:#000; }
+  #bar { display:flex; align-items:center; gap:8px; padding:6px 8px; background:var(--panel);
+    border-bottom:1px solid var(--line); flex:none; }
+  #bar .title { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #bar .stats { color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  #bar button { padding:5px 10px; }
+  #bar select { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line);
+    border-radius:8px; padding:5px 8px; max-width:34vw; cursor:pointer; }
+  #bar select:hover { border-color:var(--accent); }
+  #view { flex:1; min-height:0; position:relative; touch-action:none; outline:none; }
+  #view { overflow:hidden; }
+  video { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; background:#000;
+    transform-origin:0 0; }
+  /* Where the host's mouse is, drawn here in trackpad mode (a finger hides nothing to aim with). */
+  #cursor { position:absolute; left:0; top:0; width:18px; height:18px; margin:-9px 0 0 -9px; border-radius:50%;
+    border:2px solid #fff; background:rgba(77,163,255,.45); box-shadow:0 0 0 1px rgba(0,0,0,.7), 0 1px 4px rgba(0,0,0,.6);
+    pointer-events:none; display:none; will-change:transform; }
+  #softkeys { position:absolute; left:-1000px; top:0; width:10px; height:10px; opacity:0; }
+  #bar .s { display:none; }
+  .win { display:flex; align-items:center; gap:12px; }
+  .win img { width:24px; height:24px; flex:none; image-rendering:auto; }
+  .win .txt { min-width:0; flex:1; }
+  /* A remote app in a window of its own: just the app, no toolbar. */
+  body.app #bar { display:none; }
+  body.app #stage { display:flex; }
+  body.app #picker { display:none; }
+  #note { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center;
+    justify-content:center; gap:14px; padding:24px; text-align:center; background:var(--bg); z-index:5; }
+  #note p { margin:0; max-width:420px; color:var(--dim); }
+  /* The picker's tabs: open windows, or every app in the Start menu. */
+  #picktabs { display:flex; gap:6px; margin-bottom:10px; }
+  #picktabs button.on, .tabs button.on, .soundbtn.on { border-color:var(--accent); color:var(--accent); }
+  #picksearch { margin-bottom:10px; }
+
+  /* Phone workspace: a window capsule on top, a thumb dock below. */
+  #top, #dock { display:none; }
+  body.phone #bar { display:none; }
+  body.phone #top { display:flex; justify-content:center; flex:none; padding:4px 8px;
+    padding-top:max(4px, env(safe-area-inset-top)); background:var(--panel); border-bottom:1px solid var(--line); }
+  #cap { display:flex; align-items:center; gap:8px; height:32px; max-width:100%; padding:0 14px; border-radius:16px; }
+  #cap img { width:20px; height:20px; flex:none; }
+  #captitle { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #capcount { color:var(--dim); font-size:12px; border:1px solid var(--line); border-radius:9px; padding:0 6px; flex:none; }
+  body.phone #dock { display:flex; flex:none; gap:2px; padding:2px 4px; padding-bottom:max(2px, env(safe-area-inset-bottom));
+    background:var(--panel); border-top:1px solid var(--line); }
+  #dock button { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:0;
+    min-height:44px; padding:2px; border:none; background:none; color:var(--dim); font-size:11px; }
+  #dock button b { font-size:18px; line-height:1.15; color:var(--text); font-weight:400; }
+  #dock button.on, #dock button.on b { color:var(--accent); }
+  #sheet { position:fixed; inset:0; z-index:20; display:flex; align-items:flex-end; background:rgba(0,0,0,.5); }
+  .sheetbox { width:100%; max-height:82vh; display:flex; flex-direction:column; gap:8px; background:var(--panel);
+    border-radius:14px 14px 0 0; padding:10px 12px; padding-bottom:max(10px, env(safe-area-inset-bottom)); }
+  .tabs { display:flex; gap:6px; align-items:center; }
+  .tabs .grow { flex:1; }
+  #sheetnote, .hint { color:var(--dim); font-size:13px; }
+  #sheetnote:empty { display:none; }
+  #sheetlist { overflow:auto; overflow-x:hidden; display:grid; grid-template-columns:minmax(0,1fr); gap:6px; align-content:start; }
+  .row2 { display:flex; align-items:center; gap:10px; text-align:left; width:100%; padding:10px 12px; }
+  .row2 img { width:24px; height:24px; flex:none; }
+  .row2 .txt { min-width:0; flex:1; }
+  .row2 b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500; }
+  .row2 span { color:var(--dim); font-size:12px; }
+  .row2.cur { border-color:var(--accent); }
+  .choices { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  .choices button.on { border-color:var(--accent); color:var(--accent); }
+  /* Clipboard and files: a small panel for offers and progress, and the drop target. */
+  #xfer { position:absolute; right:10px; bottom:10px; z-index:6; width:min(360px, calc(100% - 20px)); display:flex;
+    flex-direction:column; gap:8px; padding:10px 12px; background:var(--panel); border:1px solid var(--line);
+    border-radius:10px; box-shadow:0 4px 18px rgba(0,0,0,.5); font-size:13px; overflow-wrap:anywhere; }
+  #xfer[hidden], #dropzone[hidden] { display:none; }
+  #xfer .meter { height:4px; background:var(--line); border-radius:2px; overflow:hidden; }
+  #xfer .meter i { display:block; height:100%; width:0; background:var(--accent); }
+  #xferrow { display:flex; gap:6px; justify-content:flex-end; }
+  #xferrow button { padding:4px 12px; }
+  #dropzone { position:absolute; inset:10px; z-index:7; display:flex; align-items:center; justify-content:center;
+    border:2px dashed var(--accent); border-radius:12px; background:rgba(17,20,23,.78); font-size:16px;
+    text-align:center; padding:20px; pointer-events:none; }
+  /* The link check. */
+  #linkbox { position:fixed; inset:0; z-index:30; display:flex; align-items:center; justify-content:center;
+    background:rgba(0,0,0,.55); padding:12px; }
+  #linkbox[hidden] { display:none; }
+  .linkcard { width:min(560px, 100%); max-height:88vh; overflow:auto; display:flex; flex-direction:column; gap:10px;
+    background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
+  .linkcard h2 { margin:0; font-size:17px; flex:1; }
+  .verdict { font-size:15px; padding:8px 10px; border-radius:8px; border:1px solid var(--line); }
+  .verdict.l0 { border-color:#3fb950; } .verdict.l1 { border-color:#d29922; } .verdict.l2 { border-color:var(--bad); }
+  .linkrows { display:grid; grid-template-columns:10.5em 1fr; gap:6px 12px; font-size:14px; }
+  .linkrows b { font-weight:500; color:var(--dim); }
+  .linkrows .l1 { color:#d29922; } .linkrows .l2 { color:var(--bad); }
+  .linkcard h3 { margin:6px 0 0; font-size:14px; color:var(--dim); font-weight:500; }
+  .history { width:100%; border-collapse:collapse; font-size:13px; }
+  .history td, .history th { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  @media (max-width:600px) {
+    #bar .stats { display:none; }
+    #bar { gap:6px; padding:6px; }
+    #bar button { padding:5px 8px; }
+    #bar .l { display:none; }
+    #bar .s { display:inline; }
+  }
+</style>
+</head>
+<body>
+
+<div id="picker">
+  <h1>OwnDesk</h1>
+  <p id="sub">Connecting to the host PC…</p>
+  <div id="pairbox" hidden>
+    <label for="devname">Name this device (the PC shows it when you connect)</label>
+    <div class="row">
+      <input id="devname" maxlength="48" autocomplete="off" spellcheck="false">
+      <button id="pairbtn">Pair</button>
+    </div>
+  </div>
+  <div id="toolrow" hidden>
+    <span id="who"></span>
+    <button id="refresh">Refresh</button>
+    <button id="linkpick" title="Check the connection to this PC" hidden>Link check</button>
+    <button id="soundpick" class="soundbtn" title="Sound from the PC, in every OwnDesk window on this device"></button>
+    <button id="forget" title="Remove this PC's pairing from this browser">Forget this PC</button>
+  </div>
+  <div id="picktabs" hidden>
+    <button data-pick="open" class="on">Open windows</button>
+    <button data-pick="all">All apps</button>
+  </div>
+  <input id="picksearch" placeholder="Search apps" autocomplete="off" spellcheck="false" hidden>
+  <div id="list"></div>
+  <div id="msg"></div>
+</div>
+
+<div id="stage">
+  <div id="bar">
+    <span class="title" id="title"></span>
+    <span class="stats" id="stats"></span>
+    <select id="source" title="Switch to another screen or window" hidden></select>
+    <button id="nextscreen" title="Next screen (Ctrl+Alt+Right; Ctrl+Alt+Left for the previous one)" hidden><span class="l">Next screen</span><span class="s">&#8644;</span></button>
+    <button id="fit" title="Zoom back out to fit the screen" hidden>Fit</button>
+    <button id="touchmode" hidden></button>
+    <button id="sendfiles" title="Send files to the PC's Downloads folder (or drop them on the picture)" hidden><span class="l">Send files</span><span class="s">&#8679;</span></button>
+    <button id="linkbtn" title="Check the link (Ctrl+Alt+L)"><span class="l">Link</span><span class="s">&#8776;</span></button>
+    <button id="soundbar" class="soundbtn" title="Sound from the PC"></button>
+    <button id="kbd" title="Show the on-screen keyboard"><span class="l">Keyboard</span><span class="s">Kbd</span></button>
+    <button id="full" title="Full screen"><span class="l">Full screen</span><span class="s">Full</span></button>
+    <button id="leave" title="Disconnect"><span class="l">Disconnect</span><span class="s">✕</span></button>
+  </div>
+  <div id="top"><button id="cap"><img id="capicon" alt="" hidden><span id="captitle"></span><span id="capcount" hidden></span></button></div>
+  <div id="view" tabindex="0">
+    <video id="video" autoplay playsinline muted></video>
+    <audio id="sound" autoplay muted></audio>
+    <div id="cursor"></div>
+    <textarea id="softkeys" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+    <div id="xfer" hidden><div id="xfertext"></div><div id="xferrow"></div></div>
+    <div id="dropzone" hidden>Drop to send to the PC's Downloads folder</div>
+    <div id="note" hidden>
+      <p id="notetext"></p>
+      <div class="row" id="noterow" hidden>
+        <button id="again">Reconnect</button>
+        <button id="closewin">Close window</button>
+      </div>
+    </div>
+  </div>
+  <div id="dock">
+    <button id="dgesture"><b>&#9757;</b><span>Scroll</span></button>
+    <button id="dlayout"><b>&#9645;</b><span>Fit</span></button>
+    <button id="dkbd"><b>&#9000;</b><span>Keyboard</span></button>
+    <button id="dright"><b>&#9707;</b><span>Right-click</span></button>
+    <button id="dmore"><b>&#8943;</b><span>More</span></button>
+  </div>
+</div>
+
+<div id="linkbox" hidden>
+  <div class="linkcard">
+    <div class="tabs"><h2 id="linktitle">Link check</h2><button id="linkclose" title="Close">&#10005;</button></div>
+    <div id="linkbody"></div>
+    <div class="choices" id="linkbtns"></div>
+  </div>
+</div>
+
+<div id="sheet" hidden>
+  <div class="sheetbox">
+    <div class="tabs">
+      <button data-tab="running">Running</button>
+      <button data-tab="all">All apps</button>
+      <button data-tab="more">More</button>
+      <span class="grow"></span>
+      <button id="sheetclose" title="Close">&#10005;</button>
+    </div>
+    <input id="sheetsearch" placeholder="Search apps" autocomplete="off" spellcheck="false" hidden>
+    <div id="sheetnote"></div>
+    <div id="sheetlist"></div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const list = $('list'), msg = $('msg');
+const stage = $('stage'), picker = $('picker'), view = $('view'), video = $('video'), softkeys = $('softkeys');
+
+let pc = null, channel = null, statsTimer = null;
+// What the host offers (screens and/or windows), and which one is streaming.
+let entries = [], current = null;
+// Ids can repeat between screens and windows, so an entry is kind + id.
+const keyOf = w => `${w.kind || ''}:${w.id}`;
+const GROUPS = { screen: 'Screens', window: 'Apps' };
+
+// ── Pairing and sign-in ──────────────────────────────────────────────────────
+// This browser holds an Ed25519 key pair the page cannot read out (WebCrypto,
+// non-extractable), kept in IndexedDB for this address. Pairing registers the
+// public key with the PC using the one-time code from its QR code (which
+// travels in the URL fragment, never sent as part of a request URL). Signing
+// in signs a fresh challenge from the PC, bound to the PC's certificate
+// fingerprint as recorded at pairing.
+const sub = $('sub'), pairbox = $('pairbox'), toolrow = $('toolrow'), who = $('who');
+let identity = null, token = null;
+
+// Inside the owndesk app, the app does the pairing, signing in and pinned
+// HTTPS; this page asks it to make each call (`index.html?host=<id>`).
+const native = window.__TAURI__?.core || null;
+const query = new URLSearchParams(location.search);
+const nativeHost = native && query.get('host');
+// The desktop app opens each remote app in a window of its own
+// (`index.html?host=<id>&open=<window id>&kind=window&title=…`).
+const desktopApp = !!native && !/Android|iPhone|iPad/.test(navigator.userAgent);
+const appEntry = desktopApp && query.get('open') !== null
+  ? { id: Number(query.get('open')), kind: query.get('kind') || 'window', title: query.get('title') || '' }
+  : null;
+if (appEntry) document.body.classList.add('app');
+
+const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+function idb(mode, op) {
+  return new Promise((ok, bad) => {
+    const open = indexedDB.open('owndesk', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('identity');
+    open.onerror = () => bad(open.error);
+    open.onsuccess = () => {
+      const r = op(open.result.transaction('identity', mode).objectStore('identity'));
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => bad(r.error);
+    };
+  });
+}
+const loadIdentity = () => idb('readonly', s => s.get('host')).catch(() => null);
+const saveIdentity = v => idb('readwrite', s => s.put(v, 'host'));
+const forgetIdentity = () => idb('readwrite', s => s.delete('host'));
+
+async function call(path, body, authed) {
+  if (native) {
+    try {
+      return await native.invoke('host_request', { hostId: nativeHost, method: body ? 'POST' : 'GET', path, body: body ?? null });
+    } catch (err) {
+      const m = String(err).match(/^(\d+) ([\s\S]*)$/);
+      const e = new Error(m ? m[2] : String(err)); e.status = m ? +m[1] : 0; throw e;
+    }
+  }
+  const headers = {};
+  if (body) headers['content-type'] = 'application/json';
+  if (authed && token) headers.authorization = `Bearer ${token}`;
+  const r = await fetch(path, { method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body) });
+  if (!r.ok) { const e = new Error(await r.text() || r.statusText); e.status = r.status; throw e; }
+  return r.json();
+}
+
+function describePerms(p) {
+  return [p.control ? 'control' : 'view only', p.unattended ? 'unattended' : 'the PC asks first'].join(', ');
+}
+
+function guessName() {
+  const ua = navigator.userAgent;
+  const kind = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? (/Mobile/.test(ua) ? 'Android phone' : 'Android tablet')
+    : /Windows/.test(ua) ? 'Windows PC' : /Mac/.test(ua) ? 'Mac' : 'Browser';
+  return `${kind} (browser)`;
+}
+
+function showUnpaired(text) {
+  token = null;
+  if (native) {
+    toolrow.hidden = false; who.textContent = ''; list.textContent = '';
+    sub.textContent = 'This PC no longer accepts this device.';
+    msg.textContent = 'It was removed on the PC. Forget it in the machine list and pair again.';
+    return;
+  }
+  toolrow.hidden = true; list.textContent = '';
+  sub.textContent = 'This device is not paired with this PC.';
+  msg.textContent = text || 'On the PC, run "owndesk pair" and scan its QR code with this device.';
+}
+
+async function pair(code, fingerprint) {
+  msg.textContent = 'Pairing…';
+  try {
+    let keys;
+    try {
+      keys = await crypto.subtle.generateKey({ name: 'Ed25519' }, false, ['sign', 'verify']);
+    } catch {
+      throw new Error('This browser is too old to pair (it has no Ed25519 support). Update it, or use the OwnDesk app.');
+    }
+    const name = $('devname').value.trim() || guessName();
+    const publicKey = await crypto.subtle.exportKey('raw', keys.publicKey);
+    const r = await call('/api/pair', { code, name, public_key: b64u(publicKey) });
+    identity = { deviceId: r.device_id, name, keys, fingerprint: fingerprint || r.fingerprint, host: r.host };
+    await saveIdentity(identity);
+    history.replaceState(null, '', location.pathname);
+    pairbox.hidden = true;
+    await signIn();
+  } catch (e) { msg.textContent = e.message; }
+}
+
+// Gets a session token. Throws if the PC refuses.
+async function authenticate() {
+  token = null;
+  const c = await call('/api/challenge');
+  if (identity.fingerprint && c.fingerprint !== identity.fingerprint) {
+    const e = new Error('This PC\'s identity has changed since this device was paired. If OwnDesk was reinstalled there, choose "Forget this PC" and pair again; otherwise do not connect.');
+    e.status = 409; throw e;
+  }
+  const text = `owndesk-auth-v1\n${c.nonce}\n${identity.fingerprint}\n${identity.deviceId}`;
+  const signature = await crypto.subtle.sign('Ed25519', identity.keys.privateKey, new TextEncoder().encode(text));
+  const r = await call('/api/auth', { device_id: identity.deviceId, nonce: c.nonce, signature: b64u(signature) });
+  token = r.token;
+  who.textContent = `${r.name} · ${describePerms(r.perms)}`;
+  return r;
+}
+
+async function signIn() {
+  sub.textContent = `Signing in to ${identity.host || 'the PC'}…`;
+  msg.textContent = 'If this PC asks first, someone there has 30 seconds to allow it.';
+  try {
+    await authenticate();
+    sub.textContent = `Pick what to stream from ${identity.host || 'the PC'}.`;
+    toolrow.hidden = false;
+    await loadWindows();
+  } catch (e) {
+    if (e.status === 401) return showUnpaired('This PC no longer recognises this device (it was removed there). Pair it again.');
+    sub.textContent = `Could not sign in to ${identity.host || 'the PC'}.`;
+    toolrow.hidden = false; who.textContent = '';
+    msg.textContent = e.message;
+  }
+}
+
+// API calls for a signed-in device; signs in again once if the token lapsed.
+async function api(path, options = {}) {
+  const body = options.body ? JSON.parse(options.body) : undefined;
+  if (native) return call(path, body, true); // the app signs in again itself
+  try {
+    return await call(path, body, true);
+  } catch (e) {
+    if (e.status !== 401 || !identity) throw e;
+    await authenticate();
+    return call(path, body, true);
+  }
+}
+
+async function startNative() {
+  $('forget').textContent = '‹ Machines';
+  $('forget').title = 'Back to the machine list';
+  $('forget').onclick = () => { location.href = 'home.html'; };
+  sub.textContent = 'Signing in…';
+  msg.textContent = 'If this PC asks first, someone there has 30 seconds to allow it.';
+  toolrow.hidden = false;
+  try {
+    const r = await native.invoke('sign_in', { hostId: nativeHost });
+    identity = { host: r.host };
+    token = 'app';
+    who.textContent = `${r.name} · ${describePerms(r.perms)}`;
+    sub.textContent = `Pick what to stream from ${r.host}.`;
+    document.title = `${r.host} · OwnDesk`;
+    await loadWindows();
+  } catch (err) {
+    const text = String(err).replace(/^\d+ /, '');
+    if (/^401 /.test(String(err))) return showUnpaired();
+    sub.textContent = 'Could not sign in.';
+    msg.textContent = text;
+  }
+}
+
+async function start() {
+  if (appEntry) return startApp();
+  if (native) return startNative();
+  if (!window.isSecureContext || !crypto.subtle) {
+    sub.textContent = 'This page must be opened over https.';
+    return;
+  }
+  const params = new URLSearchParams(location.hash.slice(1));
+  identity = await loadIdentity();
+  if (params.get('pair')) {
+    sub.textContent = `Pair this device with ${params.get('host') || 'the PC'}.`;
+    msg.textContent = '';
+    pairbox.hidden = false;
+    $('devname').value = identity?.name || guessName();
+    $('pairbtn').onclick = () => pair(params.get('pair'), params.get('fp'));
+    return;
+  }
+  if (!identity) return showUnpaired();
+  await signIn();
+}
+
+if (!native) $('forget').onclick = async () => {
+  if (!confirm('Forget this PC? You will need its QR code to pair again.')) return;
+  await forgetIdentity().catch(() => {});
+  identity = null;
+  showUnpaired();
+};
+
+async function loadWindows() {
+  msg.textContent = '';
+  list.textContent = '';
+  showPickTab('open');
+  if (!token) return;
+  pickTabs.hidden = false;
+  try {
+    const windows = await api('/api/windows');
+    entries = windows;
+    const grouped = new Set(windows.map(w => w.kind)).size > 1;
+    let lastKind;
+    for (const w of windows) {
+      if (grouped && w.kind !== lastKind) {
+        const h = document.createElement('div');
+        h.className = 'group';
+        h.textContent = GROUPS[w.kind] || w.kind;
+        list.append(h);
+        lastKind = w.kind;
+      }
+      const b = document.createElement('button');
+      b.className = 'win';
+      const icon = iconUrl(w.icon);
+      if (icon) b.append(Object.assign(document.createElement('img'), { src: icon, alt: '' }));
+      const txt = document.createElement('div'); txt.className = 'txt';
+      const t = document.createElement('b'); t.textContent = w.title;
+      const p = document.createElement('span'); p.textContent = w.process + (w.minimised ? ' · minimised' : '');
+      txt.append(t, p);
+      b.append(txt);
+      b.onclick = () => choose(w);
+      list.append(b);
+    }
+    if (!windows.length) msg.textContent = 'No windows are open on the host.';
+  } catch (e) {
+    if (e.status === 401) showUnpaired('This PC no longer recognises this device (it was removed there). Pair it again.');
+    else msg.textContent = e.message;
+  }
+}
+
+// App icons come from the host as 32×32 RGBA pixels, base64.
+const iconCache = new Map();
+function iconUrl(b64) {
+  if (!b64) return null;
+  if (iconCache.has(b64)) return iconCache.get(b64);
+  let url = null;
+  try {
+    const bytes = Uint8ClampedArray.from(atob(b64), c => c.charCodeAt(0));
+    if (bytes.length === 32 * 32 * 4) {
+      const c = document.createElement('canvas'); c.width = c.height = 32;
+      c.getContext('2d').putImageData(new ImageData(bytes, 32, 32), 0, 0);
+      url = c.toDataURL();
+    }
+  } catch {}
+  iconCache.set(b64, url);
+  return url;
+}
+
+// In the desktop app an app window opens in a window of its own; screens (and
+// everything in a browser or on a phone) stream here.
+function choose(w) {
+  if (desktopApp && (w.kind || 'window') === 'window') return openAppWindow(w);
+  connect(w);
+}
+async function openAppWindow(w) {
+  msg.textContent = '';
+  try {
+    await native.invoke('open_app_window', { hostId: nativeHost, kind: w.kind || 'window', id: w.id, title: w.title, icon: w.icon || null });
+  } catch (err) { msg.textContent = String(err).replace(/^\d+ /, ''); }
+}
+
+async function connect(w) {
+  msg.textContent = 'Connecting…';
+  try {
+    // Events from a connection we have since replaced (switching screens) are ignored.
+    const me = new RTCPeerConnection();
+    pc = me;
+    pc.addTransceiver('video', { direction: 'recvonly' });
+    pc.addTransceiver('audio', { direction: 'recvonly' });
+    channel = pc.createDataChannel('input', { ordered: true });
+    channel.onopen = () => { if (pc === me) { sendFit(); if (soundOn) send({ t: 'sound', on: true }); } };
+    // The host says when and why it ends the session.
+    channel.onmessage = e => {
+      if (pc !== me) return;
+      try {
+        const m = JSON.parse(e.data);
+        if (m.t === 'end') leave(m.why);
+        else if (m.t === 'sound' && !m.on && m.why) showXfer(m.why, [], null, 6000);
+        else if (m.t === 'info') hostInfo = m;
+        else if (m.t === 'title' && appEntry && typeof m.s === 'string')
+          native.invoke('set_app_title', { hostId: nativeHost, title: m.s }).catch(() => {});
+      } catch {}
+    };
+
+    pc.ontrack = e => {
+      if (pc !== me) return;
+      if (e.track.kind === 'audio') {
+        soundEl.srcObject = new MediaStream([e.track]);
+        soundEl.muted = !soundOn;
+        if (soundOn) soundEl.play().catch(() => {});
+        return;
+      }
+      // Ask for the smallest playout delay the browser allows.
+      try { e.receiver.playoutDelayHint = 0; } catch {}
+      try { e.receiver.jitterBufferTarget = 0; } catch {}
+      video.srcObject = e.streams[0] || new MediaStream([e.track]);
+      video.play().catch(() => {});
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc !== me) return;
+      if (['failed', 'closed', 'disconnected'].includes(me.connectionState)) leave('The connection to the host ended.');
+    };
+
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise(done => {
+      if (pc.iceGatheringState === 'complete') return done();
+      pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && done());
+      setTimeout(done, 3000);
+    });
+
+    const answer = await api('/api/session', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: w.id, kind: w.kind, offer: pc.localDescription }),
+    });
+    await pc.setRemoteDescription(answer);
+
+    $('title').textContent = w.title;
+    current = w;
+    if (appEntry) { note(null); fitted = false; }
+    cursor.x = cursor.y = 0.5;
+    resetZoom();
+    fillSwitcher();
+    showCapsule();
+    showScreenButton();
+    picker.style.display = 'none';
+    stage.style.display = 'flex';
+    view.focus();
+    msg.textContent = '';
+    statsTimer = setInterval(showStats, 1000);
+    startTransfers();
+    // Refresh the switcher's list in the background (windows come and go).
+    api('/api/windows').then(list => { entries = list; fillSwitcher(); showCapsule(); showScreenButton(); }).catch(() => {});
+  } catch (e) {
+    leave(e.message);
+  }
+}
+
+// The toolbar dropdown: switch screen (or window) without going back to the list.
+const source = $('source');
+function fillSwitcher() {
+  source.textContent = '';
+  const grouped = new Set(entries.map(w => w.kind)).size > 1;
+  let parent = source, lastKind;
+  for (const w of entries) {
+    if (grouped && w.kind !== lastKind) {
+      parent = document.createElement('optgroup');
+      parent.label = GROUPS[w.kind] || w.kind;
+      source.append(parent);
+      lastKind = w.kind;
+    }
+    const o = document.createElement('option');
+    o.value = keyOf(w);
+    o.textContent = w.title;
+    parent.append(o);
+  }
+  if (current) source.value = keyOf(current);
+  source.hidden = entries.length < 2;
+}
+source.onchange = () => {
+  const w = entries.find(e => keyOf(e) === source.value);
+  if (!w || (current && keyOf(w) === keyOf(current))) return;
+  teardown();
+  $('title').textContent = `Switching to ${w.title}…`;
+  connect(w);
+};
+
+// Closes the connection but leaves the page as it is.
+function teardown() {
+  clearInterval(statsTimer);
+  stopTransfers();
+  releaseAll();
+  stopCoast();
+  setRight(false);
+  // Tell the host at once, so it ends the session (and puts back a window
+  // fitted to this phone) without waiting to notice the connection is gone.
+  try { if (channel?.readyState === 'open') channel.send('{"t":"bye"}'); } catch {}
+  try { channel?.close(); } catch {}
+  try { pc?.close(); } catch {}
+  pc = channel = null;
+  video.srcObject = null;
+  soundEl.srcObject = null;
+  lastBytes = lastFrames = 0;
+}
+
+function leave(reason) {
+  teardown();
+  current = null;
+  if (appEntry) {
+    // An app window stays open and says what happened, with a way back.
+    note(typeof reason === 'string' ? reason : 'Disconnected.', true);
+    return;
+  }
+  resetZoom();
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  window.__TAURI__?.window?.getCurrentWindow?.().setFullscreen(false).catch(() => {});
+  stage.style.display = 'none';
+  picker.style.display = '';
+  msg.textContent = typeof reason === 'string' ? reason : '';
+  loadWindows().then(() => { if (typeof reason === 'string') msg.textContent = reason; });
+}
+
+let lastBytes = 0, lastFrames = 0;
+async function showStats() {
+  if (!pc) return;
+  const report = await pc.getStats();
+  report.forEach(s => {
+    if (s.type === 'inbound-rtp' && s.kind === 'video') {
+      const kbps = Math.round((s.bytesReceived - lastBytes) * 8 / 1000);
+      const fps = (s.framesDecoded || 0) - lastFrames;
+      lastBytes = s.bytesReceived; lastFrames = s.framesDecoded || 0;
+      $('stats').textContent = `${video.videoWidth}×${video.videoHeight} · ${fps} fps · ${kbps} kbps`;
+    }
+  });
+}
+
+// ---- input -----------------------------------------------------------------
+
+function send(event) {
+  const open = channel && channel.readyState === 'open';
+  if (open) channel.send(JSON.stringify(event));
+  if (debugLog && event.t !== 'mm') debug(`send ${event.t}${event.b ?? ''} ${open ? '' : '(channel ' + (channel?.readyState || 'none') + ')'}`);
+}
+
+// Open the viewer with ?debug to list touch events and what was sent, on screen.
+const debugLog = location.search.includes('debug') ? document.createElement('pre') : null;
+function debug(line) {
+  if (!debugLog) return;
+  if (!debugLog.isConnected) {
+    debugLog.style.cssText = 'position:fixed;left:0;bottom:0;z-index:9;margin:0;padding:4px 6px;max-height:40vh;overflow:hidden;' +
+      'font:11px/1.3 monospace;color:#9f9;background:rgba(0,0,0,.75);pointer-events:none;white-space:pre-wrap';
+    document.body.append(debugLog);
+  }
+  const lines = (debugLog.textContent + `${(performance.now() / 1000).toFixed(2)} ${line}\n`).split('\n');
+  debugLog.textContent = lines.slice(-24).join('\n');
+}
+if (debugLog) for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'lostpointercapture', 'touchstart', 'touchend', 'touchcancel'])
+  addEventListener(type, e => debug(`${type} ${e.pointerType ?? ''} id=${e.pointerId ?? ''} on=${e.target.id || e.target.tagName}`), true);
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const now = () => performance.now();
+
+// The picture's on-screen box (inside the letterboxed, possibly zoomed video).
+function pictureRect() {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw || !vh) return null;
+  const r = video.getBoundingClientRect();          // includes the zoom transform
+  const scale = Math.min(r.width / vw, r.height / vh);
+  const w = vw * scale, h = vh * scale;
+  return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h };
+}
+// Where a screen point is, as 0..1 across the picture.
+function position(e) {
+  const p = pictureRect(); if (!p) return null;
+  return { x: clamp((e.clientX - p.left) / p.width, 0, 1), y: clamp((e.clientY - p.top) / p.height, 0, 1) };
+}
+
+let pendingMove = null;
+function flushMove() { if (pendingMove) { send(pendingMove); pendingMove = null; } }
+function queueMove(p) {
+  if (!pendingMove) requestAnimationFrame(flushMove);
+  pendingMove = { t: 'mm', x: p.x, y: p.y };
+}
+function press(p, b) { flushMove(); send({ t: 'mm', x: p.x, y: p.y }); send({ t: 'md', b, x: p.x, y: p.y }); }
+function release(p, b) { flushMove(); send({ t: 'mu', b, x: p.x, y: p.y }); }
+function click(p, b) { press(p, b); release(p, b); }
+
+// ---- zoom --------------------------------------------------------------------
+// The video is scaled about the view's top-left corner and moved by (x, y).
+const zoom = { s: 1, x: 0, y: 0 };
+const MAX_ZOOM = 5;
+const fitBtn = $('fit');
+function applyZoom() {
+  const W = view.clientWidth, H = view.clientHeight;
+  zoom.s = clamp(zoom.s, 1, MAX_ZOOM);
+  zoom.x = clamp(zoom.x, W - W * zoom.s, 0);
+  zoom.y = clamp(zoom.y, H - H * zoom.s, 0);
+  video.style.transform = zoom.s === 1 ? '' : `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})`;
+  fitBtn.hidden = zoom.s === 1;
+  drawCursor();
+}
+function resetZoom() { zoom.s = 1; zoom.x = zoom.y = 0; applyZoom(); }
+fitBtn.onclick = resetZoom;
+window.addEventListener('resize', applyZoom);
+
+// ---- touch mode ----------------------------------------------------------------
+// Scroll: a finger scrolls (with momentum), a tap clicks, press-and-hold then
+// drag drags, press-and-hold alone right-clicks. Trackpad: the finger nudges
+// the mouse. Direct: the mouse goes where the finger is.
+const modeBtn = $('touchmode'), cursorDot = $('cursor');
+const TOUCH_KEY = 'owndesk.touch';
+const TOUCH_MODES = ['scroll', 'trackpad', 'direct'];
+const MODE_NAMES = { scroll: ['Touch scroll', 'Scroll'], trackpad: ['Trackpad', 'Pad'], direct: ['Direct touch', 'Touch'] };
+const MODE_HELP = {
+  scroll: 'Swipe to scroll, tap to click, press and hold then drag to drag, press and hold to right-click.',
+  trackpad: 'Your finger moves the mouse like a laptop trackpad.',
+  direct: 'The mouse goes where you touch.',
+};
+let touchMode = '';
+try { touchMode = localStorage.getItem(TOUCH_KEY) || ''; } catch {}
+if (!TOUCH_MODES.includes(touchMode)) touchMode = matchMedia('(pointer: coarse)').matches ? 'scroll' : 'direct';
+modeBtn.hidden = !(navigator.maxTouchPoints > 0);
+function showMode() {
+  const [long, short] = MODE_NAMES[touchMode];
+  modeBtn.innerHTML = `<span class="l">${long}</span><span class="s">${short}</span>`;
+  modeBtn.title = `${MODE_HELP[touchMode]} Tap to change.`;
+  showDock();
+  drawCursor();
+}
+function nextMode() {
+  touchMode = TOUCH_MODES[(TOUCH_MODES.indexOf(touchMode) + 1) % TOUCH_MODES.length];
+  try { localStorage.setItem(TOUCH_KEY, touchMode); } catch {}
+  showMode();
+}
+modeBtn.onclick = nextMode;
+
+// The host's mouse position (0..1), tracked here so trackpad mode can draw it.
+const cursor = { x: 0.5, y: 0.5 };
+function drawCursor() {
+  const p = touchMode === 'trackpad' && current && pictureRect();
+  if (!p) { cursorDot.style.display = 'none'; return; }
+  const v = view.getBoundingClientRect();
+  cursorDot.style.display = 'block';
+  cursorDot.style.transform =
+    `translate(${p.left - v.left + cursor.x * p.width}px, ${p.top - v.top + cursor.y * p.height}px)`;
+}
+video.addEventListener('resize', drawCursor);
+video.addEventListener('loadedmetadata', drawCursor);
+
+// When zoomed in, scroll the picture so the cursor stays away from the edges.
+function followCursor() {
+  if (zoom.s === 1) return;
+  const p = pictureRect(); if (!p) return;
+  const v = view.getBoundingClientRect();
+  const cx = p.left - v.left + cursor.x * p.width, cy = p.top - v.top + cursor.y * p.height;
+  const mx = v.width * 0.15, my = v.height * 0.15;
+  if (cx < mx) zoom.x += mx - cx; else if (cx > v.width - mx) zoom.x -= cx - (v.width - mx);
+  if (cy < my) zoom.y += my - cy; else if (cy > v.height - my) zoom.y -= cy - (v.height - my);
+  applyZoom();
+}
+
+// ---- mouse and pen (unchanged: the pointer is where it is) ----------------------
+function mouseMove(e) {
+  const p = position(e); if (!p) return;
+  cursor.x = p.x; cursor.y = p.y;
+  queueMove(p);
+  drawCursor();
+}
+function mouseDown(e) {
+  const p = position(e); if (!p) return;
+  e.preventDefault();
+  try { view.setPointerCapture(e.pointerId); } catch {}
+  view.focus();
+  pendingMove = null;
+  cursor.x = p.x; cursor.y = p.y;
+  press(p, e.pointerType === 'mouse' ? e.button : 0);
+}
+function mouseUp(e) {
+  const p = position(e); if (!p) return;
+  release(p, e.pointerType === 'mouse' ? e.button : 0);
+}
+
+// ---- touch gestures ---------------------------------------------------------------
+//   one finger      direct: tap = click, drag = drag      trackpad: move the mouse, tap = click,
+//                                                        tap then press-and-move = drag
+//   two fingers     spread/pinch = zoom; tap = right-click;
+//                   move together = scroll (or pan, in direct mode while zoomed)
+const TAP_MS = 300, TAP_SLOP = 10, DRAG_AFTER_TAP_MS = 300, DIRECT_HOLD_MS = 250;
+const touches = new Map();            // pointerId -> { x, y } (client px)
+let gesture = null;                    // { kind: 'one' | 'two' | 'done', ... }
+let lastTapEnd = -1e9;
+let pendingScroll = null;
+
+const two = () => [...touches.values()].slice(0, 2);
+const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const middle = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+const at = pt => position({ clientX: pt.x, clientY: pt.y });
+
+const LONG_PRESS_MS = 450, SCROLL_GAIN = 2;
+
+// A tap clicks the left button, or the right one once "Right-click" is on.
+function tapClick(p) {
+  const b = rightArmed ? 2 : 0;
+  setRight(false);
+  click(p, b);
+}
+
+// Scrolling sends wheel events at most once a frame.
+function scrollBy(dx, dy, pt) {
+  const p = at(pt); if (!p) return;
+  if (!pendingScroll) requestAnimationFrame(flushScroll);
+  pendingScroll = pendingScroll || { dx: 0, dy: 0 };
+  pendingScroll.dx -= dx * SCROLL_GAIN;          // natural scrolling: content follows the finger
+  pendingScroll.dy -= dy * SCROLL_GAIN;
+  pendingScroll.x = p.x; pendingScroll.y = p.y;
+}
+function flushScroll() {
+  const s = pendingScroll; pendingScroll = null;
+  if (!s) return;
+  flushMove();
+  if (Math.round(s.dx) || Math.round(s.dy)) send({ t: 'wh', dx: Math.round(s.dx), dy: Math.round(s.dy), x: s.x, y: s.y });
+}
+// Momentum after a flick; a tap stops it without clicking.
+let coast = null;
+function startCoast(vx, vy, pt) {
+  if (Math.hypot(vx, vy) < 0.3) return;
+  const c = coast = { vx, vy, pt, t: now() };
+  const step = () => {
+    if (coast !== c) return;
+    const t = now(), dt = Math.min(50, t - c.t); c.t = t;
+    const decay = Math.pow(0.95, dt / 16);
+    c.vx *= decay; c.vy *= decay;
+    if (Math.hypot(c.vx, c.vy) < 0.03) { coast = null; return; }
+    scrollBy(c.vx * dt, c.vy * dt, c.pt);
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+function stopCoast() { const was = !!coast; coast = null; return was; }
+
+function startOne(e) {
+  const coasting = stopCoast();
+  const g = gesture = { kind: 'one', id: e.pointerId, sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY,
+                        lt: now(), t0: now(), moved: false, down: false, timer: 0, long: false, coasting, vx: 0, vy: 0 };
+  if (touchMode === 'trackpad') {
+    if (now() - lastTapEnd < DRAG_AFTER_TAP_MS) { press(cursor, 0); g.down = true; }   // tap, then press = drag
+    lastTapEnd = -1e9;
+  } else if (touchMode === 'scroll') {
+    // Held still long enough: the next move drags, or letting go right-clicks.
+    g.timer = setTimeout(() => {
+      if (gesture !== g || g.moved) return;
+      g.long = true;
+      try { navigator.vibrate?.(15); } catch {}
+    }, LONG_PRESS_MS);
+  } else {
+    // Wait a moment before pressing, so a second finger can still turn this into a pinch.
+    g.timer = setTimeout(() => commitDirect(g), DIRECT_HOLD_MS);
+  }
+}
+function commitDirect(g) {
+  if (gesture !== g || g.down) return;
+  clearTimeout(g.timer);
+  const p = at({ x: g.sx, y: g.sy }); if (!p) return;
+  press(p, 0); g.down = true;
+}
+function moveOne(e) {
+  const g = gesture, t = now();
+  const dx = e.clientX - g.lx, dy = e.clientY - g.ly, dt = Math.max(1, t - g.lt);
+  g.lx = e.clientX; g.ly = e.clientY; g.lt = t;
+  if (Math.hypot(e.clientX - g.sx, e.clientY - g.sy) > TAP_SLOP) g.moved = true;
+  if (touchMode === 'trackpad') {
+    const p = pictureRect(); if (!p) return;
+    // Faster swipes go further, like a real trackpad. Zooming in makes it finer.
+    const speed = Math.hypot(dx, dy) / dt;                            // px per ms
+    const gain = 1.3 * (1 + clamp((speed - 0.25) * 2, 0, 2.5));
+    cursor.x = clamp(cursor.x + dx * gain / p.width, 0, 1);
+    cursor.y = clamp(cursor.y + dy * gain / p.height, 0, 1);
+    queueMove(cursor);
+    drawCursor();
+    followCursor();
+  } else if (touchMode === 'scroll') {
+    if (g.long) {                                   // press and hold, then drag: hold the left button
+      const p = position(e); if (!p) return;
+      if (!g.down) { const s0 = at({ x: g.sx, y: g.sy }); if (!s0) return; press(s0, 0); g.down = true; }
+      cursor.x = p.x; cursor.y = p.y;
+      queueMove(p);
+      return;
+    }
+    if (!g.moved) return;
+    clearTimeout(g.timer);
+    g.vx = 0.7 * (dx / dt) + 0.3 * g.vx;            // smoothed, for momentum
+    g.vy = 0.7 * (dy / dt) + 0.3 * g.vy;
+    scrollBy(dx, dy, { x: g.sx, y: g.sy });
+  } else {
+    if (!g.down && g.moved) commitDirect(g);
+    const p = position(e); if (!p) return;
+    cursor.x = p.x; cursor.y = p.y;
+    if (g.down) queueMove(p);
+  }
+}
+function endOne(e) {
+  const g = gesture;
+  clearTimeout(g.timer);
+  debug(`one-finger end: moved=${g.moved} ms=${(now() - g.t0) | 0} down=${g.down} long=${g.long} mode=${touchMode}`);
+  if (touchMode === 'trackpad') {
+    if (g.down) release(cursor, 0);
+    else if (!g.moved && now() - g.t0 < TAP_MS) { tapClick(cursor); lastTapEnd = now(); }
+  } else if (touchMode === 'scroll') {
+    if (g.down) release(position(e) || at({ x: g.lx, y: g.ly }) || cursor, 0);
+    else if (g.long) { const p = at({ x: g.sx, y: g.sy }); setRight(false); if (p) click(p, 2); }
+    else if (!g.moved) { if (!g.coasting) { const p = at({ x: g.sx, y: g.sy }); if (p) tapClick(p); } }
+    else if (now() - g.lt < 80) startCoast(g.vx, g.vy, { x: g.sx, y: g.sy });
+  } else {
+    const p = position(e); if (!p) return;
+    if (g.down) release(p, 0); else tapClick(p);
+  }
+}
+
+function startTwo() {
+  const g = gesture;
+  if (g && g.kind === 'one') {                 // a second finger: abandon the one-finger action
+    clearTimeout(g.timer);
+    if (g.down) release(touchMode === 'trackpad' ? cursor : at({ x: g.lx, y: g.ly }) || cursor, 0);
+  }
+  const [a, b] = two(), m = middle(a, b);
+  gesture = { kind: 'two', t0: now(), d0: distance(a, b), m0: m, lm: m, mode: null,
+              s0: zoom.s, zx0: zoom.x, zy0: zoom.y, tapAt: at(m) };
+}
+function moveTwo() {
+  if (touches.size < 2) return;
+  const g = gesture, [a, b] = two(), d = distance(a, b), m = middle(a, b);
+  if (!g.mode) {
+    if (Math.abs(d - g.d0) > 30) g.mode = 'zoom';
+    else if (Math.hypot(m.x - g.m0.x, m.y - g.m0.y) > 12)
+      g.mode = touchMode !== 'trackpad' && zoom.s > 1 ? 'pan' : 'scroll';
+    else return;
+    Object.assign(g, { d0: d, m0: m, lm: m, s0: zoom.s, zx0: zoom.x, zy0: zoom.y });   // start from here
+  }
+  if (g.mode === 'scroll') {
+    // Natural scrolling: content follows the fingers.
+    const p = touchMode === 'trackpad' ? { ...cursor } : at(m); if (!p) return;
+    if (!pendingScroll) requestAnimationFrame(() => {
+      const s = pendingScroll; pendingScroll = null;
+      flushMove();
+      send({ t: 'wh', dx: Math.round(s.dx), dy: Math.round(s.dy), x: s.x, y: s.y });
+    });
+    pendingScroll = pendingScroll || { dx: 0, dy: 0 };
+    pendingScroll.dx -= (m.x - g.lm.x) * 2;
+    pendingScroll.dy -= (m.y - g.lm.y) * 2;
+    pendingScroll.x = p.x; pendingScroll.y = p.y;
+    g.lm = m;
+    return;
+  }
+  // Zoom about the point between the fingers (pan = zoom without the pinch).
+  const v = view.getBoundingClientRect();
+  const s = g.mode === 'zoom' ? clamp(g.s0 * d / g.d0, 1, MAX_ZOOM) : g.s0;
+  const cx = (g.m0.x - v.left - g.zx0) / g.s0, cy = (g.m0.y - v.top - g.zy0) / g.s0;
+  zoom.s = s;
+  zoom.x = m.x - v.left - cx * s;
+  zoom.y = m.y - v.top - cy * s;
+  applyZoom();
+}
+function endTwo() {
+  const g = gesture;
+  debug(`two-finger end: mode=${g.mode} ms=${(now() - g.t0) | 0}`);
+  if (!g.mode && now() - g.t0 < TAP_MS + 50) {
+    const p = touchMode === 'trackpad' ? { ...cursor } : g.tapAt;
+    if (p) click(p, 2);                            // two-finger tap = right-click
+  }
+  if (zoom.s < 1.05) resetZoom();
+}
+
+view.addEventListener('pointerdown', e => {
+  if (e.target === softkeys) return;
+  if (e.pointerType !== 'touch') return mouseDown(e);
+  if (!pictureRect()) return;
+  e.preventDefault();
+  try { view.setPointerCapture(e.pointerId); } catch {}
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (touches.size === 1) startOne(e);
+  else if (touches.size === 2) startTwo();
+  else if (gesture?.kind !== 'done') gesture = { kind: 'done' };   // three fingers: ignore until all lift
+});
+view.addEventListener('pointermove', e => {
+  if (e.pointerType !== 'touch') return mouseMove(e);
+  const t = touches.get(e.pointerId); if (!t) return;
+  t.x = e.clientX; t.y = e.clientY;
+  if (gesture?.kind === 'one' && gesture.id === e.pointerId) moveOne(e);
+  else if (gesture?.kind === 'two') moveTwo();
+});
+function touchEnd(e, cancelled) {
+  if (!touches.delete(e.pointerId)) return;
+  const g = gesture;
+  if (g?.kind === 'one' && g.id === e.pointerId) {
+    if (cancelled) { clearTimeout(g.timer); if (g.down) release(touchMode === 'trackpad' ? cursor : at({ x: g.lx, y: g.ly }) || cursor, 0); }
+    else endOne(e);
+    gesture = null;
+  } else if (g?.kind === 'two' && touches.size === 0) {
+    if (!cancelled) endTwo();
+    gesture = null;
+  } else if (touches.size === 0) gesture = null;
+}
+view.addEventListener('pointerup', e => e.pointerType === 'touch' ? touchEnd(e, false) : mouseUp(e));
+view.addEventListener('pointercancel', e => e.pointerType === 'touch' ? touchEnd(e, true) : mouseUp(e));
+view.addEventListener('contextmenu', e => e.preventDefault());
+// iOS Safari ignores user-scalable=no; keep its own pinch-zoom off the page.
+document.addEventListener('gesturestart', e => e.preventDefault());
+view.addEventListener('wheel', e => {
+  const p = position(e); if (!p) return;
+  e.preventDefault();
+  const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;   // lines / pages → px
+  send({ t: 'wh', dx: e.deltaX * unit, dy: e.deltaY * unit, ...p });
+}, { passive: false });
+
+// Physical keyboard: send key positions so shortcuts work on any layout.
+const held = new Set();
+view.addEventListener('keydown', e => {
+  if (e.target === softkeys) return;
+  if (!e.code || e.code.startsWith('Meta')) return;
+  if (e.ctrlKey && e.altKey && e.code === 'KeyL') { e.preventDefault(); releaseAll(); linkCheck(); return; }
+  if (e.ctrlKey && e.altKey && (e.code === 'ArrowRight' || e.code === 'ArrowLeft') && current?.kind === 'screen' && screenEntries().length > 1) {
+    e.preventDefault();
+    releaseAll();
+    switchBy(e.code === 'ArrowRight' ? 1 : -1);
+    return;
+  }
+  e.preventDefault();
+  held.add(e.code);
+  send({ t: 'kd', code: e.code });
+});
+view.addEventListener('keyup', e => {
+  if (e.target === softkeys) return;
+  if (!e.code) return;
+  e.preventDefault();
+  held.delete(e.code);
+  send({ t: 'ku', code: e.code });
+});
+// Don't leave Ctrl/Shift/Alt stuck down on the host if this tab loses focus.
+function releaseAll() { for (const code of held) send({ t: 'ku', code }); held.clear(); }
+window.addEventListener('blur', releaseAll);
+document.addEventListener('visibilitychange', () => document.hidden && releaseAll());
+
+// On-screen keyboards (Android, iOS) mostly don't report key codes, so read
+// the text they produce from a hidden field instead.
+$('kbd').onclick = () => softkeys.focus();
+function tap(code) { send({ t: 'kd', code }); send({ t: 'ku', code }); }
+softkeys.addEventListener('beforeinput', e => {
+  if (e.inputType === 'deleteContentBackward') { tap('Backspace'); e.preventDefault(); }
+  else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') { tap('Enter'); e.preventDefault(); }
+});
+softkeys.addEventListener('input', e => {
+  if (e.isComposing) return;
+  if (softkeys.value) send({ t: 'tx', s: softkeys.value });
+  softkeys.value = '';
+});
+softkeys.addEventListener('compositionend', () => {
+  if (softkeys.value) send({ t: 'tx', s: softkeys.value });
+  softkeys.value = '';
+});
+
+// ---- an app in a window of its own ----------------------------------------------
+const noteBox = $('note');
+function note(text, actions) {
+  noteBox.hidden = text == null;
+  $('notetext').textContent = text || '';
+  $('noterow').hidden = !actions;
+}
+let fitted = false;           // the window has been sized to the app once
+let quietUntil = 0;           // ignore our own window resizes until then
+let askedAt = 0;              // when we last asked the host to resize the app
+let resizeTimer = 0;
+const physical = () => ({ w: Math.round(view.clientWidth * devicePixelRatio), h: Math.round(view.clientHeight * devicePixelRatio) });
+
+function fitWindow(first) {
+  const w = video.videoWidth, h = video.videoHeight;
+  if (!w || !h) return;
+  quietUntil = now() + 1000;
+  native.invoke('fit_app_window', { width: w, height: h, first, slot: Number(query.get('slot')) || 0 }).catch(() => {});
+}
+// The picture's size changed: the first frame, our own resize request taking
+// effect, or the app resized at the PC. Follow the app in the last case.
+video.addEventListener('resize', () => {
+  if (!appEntry || !current) return;
+  if (!fitted) { fitted = true; fitWindow(true); return; }
+  if (now() - askedAt < 2500) return;
+  const v = physical();
+  if (Math.abs(v.w - video.videoWidth) > 4 || Math.abs(v.h - video.videoHeight) > 4) fitWindow(false);
+});
+// The person resized this window: ask the host to resize the app to match.
+window.addEventListener('resize', () => {
+  if (!appEntry || !fitted || now() < quietUntil) return;
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    const v = physical();
+    if (Math.abs(v.w - video.videoWidth) <= 2 && Math.abs(v.h - video.videoHeight) <= 2) return;
+    askedAt = now();
+    send({ t: 'rs', w: v.w, h: v.h });
+  }, 200);
+});
+window.addEventListener('focus', () => { if (appEntry) view.focus(); });
+
+async function startApp() {
+  document.title = appEntry.title || 'OwnDesk';
+  note('Connecting…');
+  await connect(appEntry);
+  if (!current) return; // leave() has shown why
+}
+$('again').onclick = () => startApp();
+$('closewin').onclick = () => native.invoke('close_app_window').catch(() => window.close());
+
+$('full').onclick = async () => {
+  // In the app, make the window itself full screen (the page's own full screen
+  // only fills the window).
+  const win = window.__TAURI__?.window?.getCurrentWindow?.();
+  if (win && !/Android|iPhone|iPad/.test(navigator.userAgent)) {
+    try { return await win.setFullscreen(!(await win.isFullscreen())); } catch {}
+  }
+  document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen?.();
+};
+$('leave').onclick = () => leave();
+// ---- app library --------------------------------------------------------------
+// Every app in the PC's Start menu. The list comes without icons (hundreds of
+// apps); the icons of the rows on screen are asked for in small batches.
+let allApps = null;
+const appIcons = new Map();                    // app id -> icon url (or null)
+async function loadApps() {
+  if (!allApps) allApps = await api('/api/apps');
+  return allApps;
+}
+function matchApp(a, q) {
+  q = q.trim().toLowerCase();
+  if (!q) return true;
+  const name = a.name.toLowerCase();
+  const initials = name.split(/[\s\-_.]+/).map(w => w[0] || '').join('');
+  return name.includes(q) || initials.startsWith(q);
+}
+function makeRow({ icon, appId, title, sub, current, onclick }) {
+  const b = document.createElement('button');
+  b.className = 'row2' + (current ? ' cur' : '');
+  const img = document.createElement('img'); img.alt = '';
+  const known = icon || (appId && appIcons.get(appId));
+  if (known) img.src = known;
+  else {
+    img.style.visibility = 'hidden';
+    if (appId && !appIcons.has(appId)) { img.dataset.app = appId; iconWatch?.observe(img); }
+  }
+  const txt = document.createElement('div'); txt.className = 'txt';
+  const t = document.createElement('b'); t.textContent = title;
+  txt.append(t);
+  if (sub) { const p = document.createElement('span'); p.textContent = sub; txt.append(p); }
+  b.append(img, txt);
+  b.onclick = onclick;
+  return b;
+}
+function heading(text) { return Object.assign(document.createElement('div'), { className: 'group', textContent: text }); }
+function renderApps(container, q, onPick) {
+  container.textContent = '';
+  const shown = (allApps || []).filter(a => matchApp(a, q || ''));
+  for (const a of shown.slice(0, 300)) container.append(makeRow({ appId: a.id, title: a.name, onclick: () => onPick(a) }));
+  if (!shown.length) container.append(heading('No apps match.'));
+  else if (shown.length > 300) container.append(heading(`…and ${shown.length - 300} more. Type to search.`));
+}
+const iconWanted = new Set();
+let iconTimer = 0;
+const iconWatch = 'IntersectionObserver' in window ? new IntersectionObserver(seen => {
+  for (const e of seen) if (e.isIntersecting) { iconWatch.unobserve(e.target); iconWanted.add(e.target.dataset.app); }
+  if (iconWanted.size) { clearTimeout(iconTimer); iconTimer = setTimeout(fetchIcons, 120); }
+}) : null;
+async function fetchIcons() {
+  const ids = [...iconWanted].filter(id => !appIcons.has(id)).slice(0, 40);
+  ids.forEach(id => iconWanted.delete(id));
+  if (!ids.length) return;
+  try {
+    const got = await api('/api/app-icons', { method: 'POST', body: JSON.stringify({ ids }) });
+    for (const id of ids) appIcons.set(id, iconUrl(got[id]));
+    for (const img of document.querySelectorAll('img[data-app]')) {
+      const url = appIcons.get(img.dataset.app);
+      if (url) { img.src = url; img.style.visibility = ''; img.removeAttribute('data-app'); }
+    }
+  } catch {}
+  if (iconWanted.size) iconTimer = setTimeout(fetchIcons, 50);
+}
+// Starts an app, then waits for its new window. `say` shows progress.
+async function launchApp(a, say) {
+  say(`Starting ${a.name}…`);
+  let before = new Set();
+  try { before = new Set((await api('/api/windows')).map(keyOf)); } catch {}
+  try { await api('/api/launch', { method: 'POST', body: JSON.stringify({ id: a.id }) }); }
+  catch (e) { say(e.message); return null; }
+  for (let i = 0; i < 15; i++) {
+    await new Promise(r => setTimeout(r, 1000));
+    let found;
+    try { found = await api('/api/windows'); } catch { continue; }
+    const fresh = found.filter(w => (w.kind || 'window') === 'window' && !before.has(keyOf(w)));
+    if (fresh.length) { entries = found; say(''); return fresh[0]; }
+  }
+  say(`${a.name} started, but no new window appeared. If it was already open, pick it from the open windows.`);
+  return null;
+}
+
+// The picker's tabs.
+const pickTabs = $('picktabs'), pickSearch = $('picksearch');
+let pickTab = 'open';
+function showPickTab(tab) {
+  pickTab = tab;
+  for (const b of pickTabs.querySelectorAll('[data-pick]')) b.classList.toggle('on', b.dataset.pick === tab);
+  pickSearch.hidden = tab !== 'all';
+}
+async function pickAll() {
+  showPickTab('all');
+  msg.textContent = '';
+  list.textContent = 'Loading the PC\'s apps…';
+  try { await loadApps(); }
+  catch (e) { list.textContent = ''; msg.textContent = e.status === 404 ? 'This PC\'s OwnDesk is too old for the app library.' : e.message; return; }
+  renderApps(list, pickSearch.value, pickFromPicker);
+}
+async function pickFromPicker(a) {
+  const w = await launchApp(a, t => { msg.textContent = t; });
+  if (w) choose(w);
+}
+pickTabs.querySelector('[data-pick="open"]').onclick = () => loadWindows();
+pickTabs.querySelector('[data-pick="all"]').onclick = () => pickAll();
+pickSearch.oninput = () => renderApps(list, pickSearch.value, pickFromPicker);
+$('refresh').onclick = () => { if (pickTab === 'all') { allApps = null; pickAll(); } else loadWindows(); };
+
+// ---- phone workspace --------------------------------------------------------------
+// On a touch screen: a capsule on top shows the window (tap for the switcher,
+// swipe to go to the next window), and a dock below holds the tools.
+// `?phone` forces it, for testing on a desktop.
+const phoneUI = !appEntry && (matchMedia('(pointer: coarse)').matches || query.has('phone'));
+if (phoneUI) document.body.classList.add('phone');
+const LAYOUT_KEY = 'owndesk.layout', DENSITY_KEY = 'owndesk.density';
+let layout = 'fit', density = 1;
+try { layout = localStorage.getItem(LAYOUT_KEY) === 'original' ? 'original' : 'fit'; } catch {}
+try { density = clamp(Number(localStorage.getItem(DENSITY_KEY)) || 1, 0.75, 1.5); } catch {}
+let rightArmed = false;
+function setRight(on) {
+  rightArmed = on;
+  $('dright').classList.toggle('on', on);
+}
+function showDock() {
+  if (!phoneUI) return;
+  $('dgesture').querySelector('span').textContent = MODE_NAMES[touchMode][1];
+  $('dlayout').querySelector('span').textContent = layout === 'fit' ? 'Fit' : 'Original';
+  $('dlayout').classList.toggle('on', layout === 'fit');
+}
+const isWindowSession = () => !!current && (current.kind || 'window') === 'window';
+// Fit to phone: the PC resizes the window to this screen's shape (in this
+// screen's logical pixels times the density) and puts it back afterwards.
+function sendFit() {
+  if (!phoneUI || layout !== 'fit' || !isWindowSession() || channel?.readyState !== 'open') return;
+  send({ t: 'fit', w: Math.round(view.clientWidth * density), h: Math.round(view.clientHeight * density) });
+}
+let fitTimer = 0;
+window.addEventListener('resize', () => { if (phoneUI) { clearTimeout(fitTimer); fitTimer = setTimeout(sendFit, 400); } });
+function setLayout(next) {
+  layout = next;
+  try { localStorage.setItem(LAYOUT_KEY, layout); } catch {}
+  showDock();
+  if (layout === 'fit') sendFit(); else if (isWindowSession()) send({ t: 'unfit' });
+}
+function setDensity(next) {
+  density = Math.round(clamp(next, 0.75, 1.5) * 100) / 100;
+  try { localStorage.setItem(DENSITY_KEY, String(density)); } catch {}
+  sendFit();
+}
+$('dgesture').onclick = nextMode;
+$('dlayout').onclick = () => setLayout(layout === 'fit' ? 'original' : 'fit');
+$('dkbd').onclick = () => softkeys.focus();
+$('dright').onclick = () => setRight(!rightArmed);
+$('dmore').onclick = () => openSheet('more');
+
+const windowEntries = () => entries.filter(w => (w.kind || 'window') === 'window');
+function showCapsule() {
+  if (!phoneUI || !current) return;
+  $('captitle').textContent = current.title;
+  const icon = iconUrl(current.icon);
+  $('capicon').hidden = !icon;
+  if (icon) $('capicon').src = icon;
+  const n = windowEntries().length;
+  $('capcount').hidden = !n;
+  $('capcount').textContent = n;
+}
+function switchTo(w) {
+  if (!w || (current && keyOf(w) === keyOf(current))) return;
+  teardown();
+  $('captitle').textContent = `Switching to ${w.title}…`;
+  $('title').textContent = `Switching to ${w.title}…`;
+  connect(w);
+}
+// Swipe the capsule left or right for the next or previous window.
+function switchBy(step) {
+  const same = current?.kind === 'screen' ? entries.filter(w => w.kind === 'screen') : windowEntries();
+  if (same.length < 2) return;
+  const at0 = Math.max(0, same.findIndex(w => current && keyOf(w) === keyOf(current)));
+  switchTo(same[(at0 + step + same.length) % same.length]);
+}
+let capStart = null, capSwiped = false;
+$('top').addEventListener('pointerdown', e => { capStart = { x: e.clientX, t: now() }; });
+$('top').addEventListener('pointerup', e => {
+  if (!capStart) return;
+  const dx = e.clientX - capStart.x, quick = now() - capStart.t < 700;
+  capStart = null;
+  if (Math.abs(dx) > 50 && quick) { capSwiped = true; switchBy(dx < 0 ? 1 : -1); }
+});
+$('cap').onclick = () => { if (capSwiped) { capSwiped = false; return; } openSheet('running'); };
+
+// The bottom sheet: running windows, all apps, and more tools.
+const sheet = $('sheet'), sheetList = $('sheetlist'), sheetSearch = $('sheetsearch'), sheetNote = $('sheetnote');
+let sheetTab = 'running';
+async function openSheet(tab) {
+  sheetTab = tab;
+  sheet.hidden = false;
+  for (const b of sheet.querySelectorAll('[data-tab]')) b.classList.toggle('on', b.dataset.tab === tab);
+  sheetSearch.hidden = tab !== 'all';
+  sheetNote.textContent = '';
+  if (tab === 'more') return renderMore();
+  if (tab === 'running') {
+    renderRunning();
+    api('/api/windows').then(found => {
+      entries = found;
+      showCapsule();
+      if (!sheet.hidden && sheetTab === 'running') renderRunning();
+    }).catch(() => {});
+    return;
+  }
+  sheetList.textContent = 'Loading the PC\'s apps…';
+  try { await loadApps(); }
+  catch (e) { sheetList.textContent = e.status === 404 ? 'This PC\'s OwnDesk is too old for the app library.' : e.message; return; }
+  if (sheetTab === 'all') renderApps(sheetList, sheetSearch.value, pickFromSheet);
+}
+function closeSheet() { sheet.hidden = true; view.focus(); }
+sheet.addEventListener('click', e => { if (e.target === sheet) closeSheet(); });
+$('sheetclose').onclick = closeSheet;
+for (const b of sheet.querySelectorAll('[data-tab]')) b.onclick = () => openSheet(b.dataset.tab);
+sheetSearch.oninput = () => renderApps(sheetList, sheetSearch.value, pickFromSheet);
+async function pickFromSheet(a) {
+  const w = await launchApp(a, t => { sheetNote.textContent = t; });
+  if (w) { closeSheet(); switchTo(w); }
+}
+function renderRunning() {
+  sheetList.textContent = '';
+  const pick = w => () => { closeSheet(); switchTo(w); };
+  const screens = entries.filter(w => w.kind === 'screen');
+  if (screens.length) {
+    sheetList.append(heading('Screens'));
+    for (const w of screens) sheetList.append(makeRow({ title: w.title, sub: w.process, current: current && keyOf(w) === keyOf(current), onclick: pick(w) }));
+  }
+  // Windows grouped by app, in the PC's most-recent-first order.
+  const byApp = new Map();
+  for (const w of windowEntries()) {
+    const app = (w.process || 'Other').replace(/\.exe$/i, '');
+    if (!byApp.has(app)) byApp.set(app, []);
+    byApp.get(app).push(w);
+  }
+  for (const [app, wins] of byApp) {
+    sheetList.append(heading(app));
+    for (const w of wins) sheetList.append(makeRow({
+      icon: iconUrl(w.icon), title: w.title, sub: w.minimised ? 'minimised' : '',
+      current: current && keyOf(w) === keyOf(current), onclick: pick(w),
+    }));
+  }
+  if (!entries.length) sheetList.append(heading('Nothing is open on the PC.'));
+}
+function renderMore() {
+  sheetList.textContent = '';
+  const button = (text, onclick, on) => Object.assign(document.createElement('button'), { textContent: text, onclick, className: on ? 'on' : '' });
+  const line = (label, ...buttons) => {
+    const d = document.createElement('div'); d.className = 'choices';
+    if (label) d.append(Object.assign(document.createElement('span'), { textContent: label }));
+    d.append(...buttons);
+    sheetList.append(d);
+  };
+  line('Touch:', ...TOUCH_MODES.map(m => button(MODE_NAMES[m][0], () => { touchMode = m; try { localStorage.setItem(TOUCH_KEY, m); } catch {} showMode(); renderMore(); }, m === touchMode)));
+  sheetList.append(Object.assign(document.createElement('div'), { className: 'hint', textContent: MODE_HELP[touchMode] }));
+  line('Window:', button('Fit to phone', () => { setLayout('fit'); renderMore(); }, layout === 'fit'),
+                  button('Original layout', () => { setLayout('original'); renderMore(); }, layout === 'original'));
+  line(`Size on the PC: ${Math.round(density * 100)}%`,
+       button('A\u2212', () => { setDensity(density - 0.05); renderMore(); }),
+       ...[0.85, 1, 1.25].map(d => button(`${Math.round(d * 100)}%`, () => { setDensity(d); renderMore(); }, Math.abs(density - d) < 0.01)),
+       button('A+', () => { setDensity(density + 0.05); renderMore(); }));
+  line('', button('Check the link', () => { closeSheet(); linkCheck(); }));
+  line('Sound:', button('Off', () => { setSound(false); renderMore(); }, !soundOn),
+                 button('On', () => { setSound(true); renderMore(); }, soundOn));
+  if (perms?.control && (perms.clipboard || perms.files)) {
+    const tools = [];
+    if (perms.clipboard) tools.push(button('Paste to PC', () => { closeSheet(); pasteToPC(); }));
+    if (perms.files) tools.push(button('Send files to PC', () => { closeSheet(); sendFiles(); }));
+    line('Clipboard and files:', ...tools);
+    sheetList.append(Object.assign(document.createElement('div'), { className: 'hint',
+      textContent: 'Text copied on the PC lands on this phone by itself. Paste to PC sends what this phone copied and pastes it there. Files go to the PC\'s Downloads folder; files copied on the PC are offered here.' }));
+  }
+  line('', button('Zoom to fit', () => { resetZoom(); closeSheet(); }),
+           button('Full screen', () => { closeSheet(); $('full').onclick(); }),
+           button('Disconnect', () => { closeSheet(); leave(); }));
+}
+window.addEventListener('pagehide', () => {
+  try { if (channel?.readyState === 'open') channel.send('{"t":"bye"}'); } catch {}
+  stopTransfers();
+});
+
+// ---- clipboard and files (Phase 6) ------------------------------------------
+// The app does the work over the pinned connection (transfer.rs); this page
+// starts and stops the clipboard watcher and shows offers and progress. Only
+// in the owndesk app: a browser viewer has neither.
+let perms = null, watching = false, busy = false, xferTimer = null;
+const xfer = $('xfer'), xferText = $('xfertext'), xferRow = $('xferrow'), dropzone = $('dropzone');
+const plain = err => String(err?.message ?? err).replace(/^\d+ /, '');
+function fmtSize(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1048576) return `${Math.round(n / 1024)} KB`;
+  if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
+  return `${(n / 1073741824).toFixed(2)} GB`;
+}
+function showXfer(text, buttons = [], progress = null, linger = 0) {
+  clearTimeout(xferTimer);
+  xfer.hidden = false;
+  xferText.textContent = text;
+  let meter = xfer.querySelector('.meter');
+  if (progress == null) meter?.remove();
+  else {
+    if (!meter) { meter = document.createElement('div'); meter.className = 'meter'; meter.append(document.createElement('i')); xferText.after(meter); }
+    meter.firstChild.style.width = `${Math.round(Math.min(1, progress) * 100)}%`;
+  }
+  xferRow.textContent = '';
+  for (const [label, onclick] of buttons) xferRow.append(Object.assign(document.createElement('button'), { textContent: label, onclick }));
+  xferRow.hidden = !buttons.length;
+  if (linger) xferTimer = setTimeout(hideXfer, linger);
+}
+function hideXfer() { clearTimeout(xferTimer); xfer.hidden = true; }
+
+// This device's permissions on the PC, as of its last sign-in.
+async function loadPerms() {
+  try { perms = (await native.invoke('list_hosts')).find(h => h.id === nativeHost)?.perms || null; } catch { perms = null; }
+  $('sendfiles').hidden = !(perms?.files && perms?.control);
+  return perms;
+}
+function startTransfers() {
+  if (!nativeHost) return;
+  const me = pc;
+  loadPerms().then(p => {
+    if (p?.clipboard && !watching && pc === me && current) {
+      watching = true;
+      native.invoke('clip_watch', { hostId: nativeHost }).catch(() => {});
+    }
+  });
+}
+function stopTransfers() {
+  if (watching) { watching = false; native.invoke('clip_unwatch', { hostId: nativeHost }).catch(() => {}); }
+  if (!busy) hideXfer();
+}
+
+async function sendFiles(paths) {
+  if (busy || !current) return;
+  if (!(perms?.files && perms?.control)) return showXfer('This device isn\'t allowed to send files to this PC.', [], null, 5000);
+  busy = true;
+  try {
+    const r = await native.invoke('send_files', { hostId: nativeHost, paths: paths || null });
+    if (r.cancelled) hideXfer();
+    else {
+      const what = r.saved.length === 1 ? `"${r.saved[0].name}"` : `${r.saved.length} files`;
+      showXfer(`Sent ${what} to the PC's Downloads folder${r.clipboard ? ', and copied it there, ready to paste' : ''}.` +
+        (r.folders ? ' Folders were left out.' : ''), [['OK', hideXfer]], null, 10000);
+    }
+  } catch (err) { showXfer(plain(err), [['OK', hideXfer]]); }
+  busy = false;
+}
+async function getFiles(offer) {
+  if (busy) return;
+  busy = true;
+  showXfer('Getting the files…', [], 0);
+  try {
+    const r = await native.invoke('get_files', { hostId: nativeHost, seq: offer.seq, files: offer.files });
+    const n = r.saved.length;
+    if (!n) hideXfer();
+    else if (r.folder) showXfer(`Saved ${n === 1 ? 'it' : `${n} files`} in Downloads, and copied here, ready to paste.`,
+      [['Show', () => native.invoke('show_in_folder', { path: r.saved[0] }).catch(() => {})], ['OK', hideXfer]], null, 15000);
+    else showXfer(`Saved ${n === 1 ? r.saved[0] : `${n} files`}.`, [['OK', hideXfer]], null, 6000);
+  } catch (err) { showXfer(plain(err), [['OK', hideXfer]]); }
+  busy = false;
+}
+// Phone: send what this phone copied, then paste it on the PC.
+async function pasteToPC() {
+  try {
+    const r = await native.invoke('clip_send', { hostId: nativeHost });
+    send({ t: 'kd', code: 'ControlLeft' }); tap('KeyV'); send({ t: 'ku', code: 'ControlLeft' });
+    showXfer(`Pasted ${r.chars} character${r.chars === 1 ? '' : 's'} on the PC.`, [], null, 3000);
+  } catch (err) { showXfer(plain(err), [], null, 5000); }
+}
+$('sendfiles').onclick = () => sendFiles();
+
+if (nativeHost) {
+  const listen = window.__TAURI__?.event?.listen;
+  listen?.('pc-files', ({ payload: p }) => {
+    if (p.hostId !== nativeHost || !current || busy) return;
+    if (!p.files?.length) {
+      if (p.folders) showXfer('A folder was copied on the PC. Folders can\'t be fetched yet; copy the files inside it.', [], null, 6000);
+      return;
+    }
+    if (!perms?.files) return;
+    const total = p.files.reduce((sum, f) => sum + (f.size || 0), 0);
+    const what = p.files.length === 1 ? `"${p.files[0].name}"` : `${p.files.length} files`;
+    showXfer(`Copied on the PC: ${what} (${fmtSize(total)})` + (p.folders ? '. Folders are left out.' : ''),
+      [['Get', () => getFiles(p)], ['Not now', hideXfer]]);
+  });
+  listen?.('transfer', ({ payload: p }) => {
+    if (p.hostId !== nativeHost) return;
+    if (p.finished || p.failed) { if (!busy) hideXfer(); return; } // the window that asked shows the outcome
+    const count = p.count > 1 ? ` (${p.index + 1} of ${p.count})` : '';
+    showXfer(`${p.dir === 'up' ? 'Sending' : 'Getting'} ${p.name}${count}: ${fmtSize(p.done)} of ${fmtSize(p.size)}`, [], p.size ? p.done / p.size : 1);
+  });
+  listen?.('clip', ({ payload: p }) => {
+    if (p.hostId !== nativeHost || !current || busy) return;
+    if (p.kind === 'image-skipped') showXfer('A picture was copied on the PC. Pictures sync with the Windows app only.', [], null, 4000);
+    else if (p.kind === 'error' && p.why) showXfer(`Clipboard: ${plain(p.why)}`, [], null, 5000);
+  });
+  // Windows: drop files on the picture to send them.
+  if (desktopApp) window.__TAURI__?.webview?.getCurrentWebview?.().onDragDropEvent(({ payload: d }) => {
+    const allowed = current && perms?.files && perms?.control;
+    if (d.type === 'enter' || d.type === 'over') dropzone.hidden = !allowed;
+    else if (d.type === 'leave') dropzone.hidden = true;
+    else if (d.type === 'drop') {
+      dropzone.hidden = true;
+      if (allowed && d.paths?.length) sendFiles(d.paths);
+      else if (current && d.paths?.length) showXfer('This device isn\'t allowed to send files to this PC.', [], null, 5000);
+    }
+  }).catch(() => {});
+}
+
+// ---- sound and screens (Phase 7) --------------------------------------------
+// Sound from the PC is off until turned on; the choice holds for every
+// owndesk window on this device (app windows follow it at once). The PC
+// captures sound only while it is on: everything for a screen, the app's own
+// sound for an app window.
+const SOUND_KEY = 'owndesk.sound';
+const soundEl = $('sound');
+let soundOn = false;
+try { soundOn = localStorage.getItem(SOUND_KEY) === 'on'; } catch {}
+function showSound() {
+  for (const b of document.querySelectorAll('.soundbtn')) {
+    b.textContent = soundOn ? '\u{1F50A} Sound on' : '\u{1F507} Sound off';
+    b.classList.toggle('on', soundOn);
+  }
+}
+function setSound(on, remember = true) {
+  soundOn = on;
+  if (remember) { try { localStorage.setItem(SOUND_KEY, on ? 'on' : 'off'); } catch {} }
+  soundEl.muted = !on;
+  if (on && soundEl.srcObject) soundEl.play().catch(() => {});
+  send({ t: 'sound', on });
+  showSound();
+}
+for (const b of document.querySelectorAll('.soundbtn')) b.onclick = () => setSound(!soundOn);
+// Another owndesk window changed it.
+window.addEventListener('storage', e => { if (e.key === SOUND_KEY) setSound(e.newValue === 'on', false); });
+// A window that opened by itself may not play sound until it is used.
+const unblockSound = () => { if (soundOn && soundEl.srcObject && soundEl.paused) soundEl.play().catch(() => {}); };
+view.addEventListener('pointerdown', unblockSound);
+view.addEventListener('keydown', unblockSound);
+showSound();
+
+const screenEntries = () => entries.filter(w => w.kind === 'screen');
+function showScreenButton() {
+  $('nextscreen').hidden = !(current?.kind === 'screen' && screenEntries().length > 1);
+}
+$('nextscreen').onclick = () => switchBy(1);
+
+// ---- link check (Phase 8) -----------------------------------------------------
+// Explains the connection in plain words from WebRTC's figures over 5 seconds,
+// what the PC says it sends ({t:"info"} every 5 s), and timing on the pinned
+// HTTPS connection. The app keeps the last 20 reports for each PC.
+let hostInfo = null, checking = false;
+const linkBox = $('linkbox'), linkBody = $('linkbody'), linkBtns = $('linkbtns');
+const NET_NAMES = { lan: 'the local network', tailscale: 'Tailscale', internet: 'the internet' };
+function networkOf(address) {
+  if (!address) return null;
+  const v4 = address.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 100 && b >= 64 && b < 128) return 'tailscale';
+    if (a === 10 || a === 127 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) || (a === 169 && b === 254)) return 'lan';
+    return 'internet';
+  }
+  const lower = address.toLowerCase();
+  if (lower.startsWith('fd7a:')) return 'tailscale';
+  if (/^f[cd]|^fe8|^::1$/.test(lower)) return 'lan';
+  return 'internet';
+}
+async function sampleStream(conn) {
+  const report = await conn.getStats();
+  const out = { at: performance.now() };
+  let pairId = null;
+  report.forEach(st => {
+    if (st.type === 'transport' && st.selectedCandidatePairId) pairId = st.selectedCandidatePairId;
+    if (st.type === 'inbound-rtp' && st.kind === 'video') Object.assign(out, {
+      bytes: st.bytesReceived, packets: st.packetsReceived, lost: st.packetsLost, frames: st.framesDecoded,
+      dropped: st.framesDropped, freezes: st.freezeCount, jitter: st.jitter, qp: st.qpSum, width: st.frameWidth,
+      height: st.frameHeight, decoder: st.decoderImplementation, power: st.powerEfficientDecoder,
+      buffered: st.jitterBufferDelay, emitted: st.jitterBufferEmittedCount });
+  });
+  if (!pairId) report.forEach(st => { if (st.type === 'candidate-pair' && st.nominated && st.state === 'succeeded') pairId = st.id; });
+  const pair = pairId && report.get(pairId);
+  if (pair) {
+    out.rtt = pair.currentRoundTripTime;
+    const remote = report.get(pair.remoteCandidateId), local = report.get(pair.localCandidateId);
+    out.remote = remote && (remote.address || remote.ip);
+    out.remoteType = remote?.candidateType;
+    out.localNetwork = local?.networkType;
+  }
+  return out;
+}
+// Five seconds of one stream's figures.
+async function measureStream() {
+  const conn = pc;
+  if (!conn) return null;
+  const a = await sampleStream(conn);
+  await new Promise(r => setTimeout(r, 5000));
+  if (pc !== conn) return null;
+  const b = await sampleStream(conn);
+  const secs = (b.at - a.at) / 1000;
+  const d = k => (b[k] ?? 0) - (a[k] ?? 0);
+  const frames = d('frames');
+  return {
+    title: current?.title || '', kind: current?.kind || 'window',
+    route: networkOf(b.remote), remote: b.remote || null, remoteType: b.remoteType || null, localNetwork: b.localNetwork || null,
+    rttMs: b.rtt != null ? Math.round(b.rtt * 1000) : null,
+    jitterMs: b.jitter != null ? Math.round(b.jitter * 1000) : null,
+    lossPct: d('packets') + d('lost') > 0 ? Math.round(1000 * Math.max(0, d('lost')) / (d('packets') + Math.max(0, d('lost')))) / 10 : 0,
+    fps: Math.round(frames / secs * 10) / 10,
+    kbps: Math.round(d('bytes') * 8 / secs / 1000),
+    width: b.width || video.videoWidth, height: b.height || video.videoHeight,
+    qp: frames > 0 && b.qp != null ? Math.round(d('qp') / frames) : null,
+    delayMs: d('emitted') > 0 ? Math.round(d('buffered') / d('emitted') * 1000) : null,
+    freezes: d('freezes'), dropped: d('dropped'),
+    decoder: b.decoder || null, hardwareDecode: b.power ?? null,
+    sentFps: hostInfo?.sent_fps ?? null, targetFps: hostInfo?.target_fps ?? null, encoder: hostInfo?.encoder || null,
+  };
+}
+// Plain words for one stream: [label, text, level 0 good / 1 fair / 2 poor].
+function describeStream(m) {
+  const rows = [];
+  const route = m.route ? NET_NAMES[m.route] : 'an unknown route';
+  rows.push(['Route', `Over ${route}${m.remote ? ` (${m.remote})` : ''}${m.remoteType === 'relay' ? ', through a relay' : ', directly'}.`, m.route === 'internet' ? 1 : 0]);
+  if (m.rttMs != null) {
+    const level = m.rttMs <= 30 ? 0 : m.rttMs <= 80 ? 1 : 2;
+    rows.push(['Delay', `${m.rttMs} ms there and back: ${['quick; the mouse and typing feel immediate', 'noticeable; typing may feel a little behind', 'slow; the mouse and typing will lag'][level]}.`, level]);
+  }
+  if (m.jitterMs != null) {
+    const level = m.jitterMs <= 15 ? 0 : m.jitterMs <= 40 ? 1 : 2;
+    rows.push(['Steadiness', `${m.jitterMs} ms of jitter: ${['steady', 'a little uneven', 'uneven; the picture may jerk'][level]}.`, level]);
+  }
+  {
+    const level = m.lossPct < 0.5 ? 0 : m.lossPct < 3 ? 1 : 2;
+    rows.push(['Lost packets', `${m.lossPct}%: ${['none to speak of', 'some; brief smudges or stutters', 'many; expect stutters and blocky moments'][level]}.`, level]);
+  }
+  {
+    const fewChanges = m.sentFps != null && m.sentFps < 20 && m.fps >= m.sentFps * 0.85;
+    const level = m.fps >= 24 || fewChanges ? 0 : m.fps >= 15 ? 1 : 2;
+    let text = `${m.fps} frames a second`;
+    if (m.sentFps != null) text += ` (the PC sent ${m.sentFps}; it sends up to ${m.targetFps || 30}, fewer when little changes on screen)`;
+    if (fewChanges && m.fps < 24) text += '. Low only because little was changing';
+    rows.push(['Frame rate', text + '.', level]);
+  }
+  if (m.width) {
+    const level = m.qp == null ? 0 : m.qp <= 32 ? 0 : m.qp <= 38 ? 1 : 2;
+    const words = m.qp == null ? '' : `, ${['sharp', 'slightly soft', 'soft or blocky'][level]}`;
+    rows.push(['Picture', `${m.width}×${m.height} at ${m.kbps} kbit/s${words}${m.kbps < 100 ? ' (little is changing on screen, so little needs sending)' : ''}.`, level]);
+  }
+  if (m.delayMs != null) {
+    const level = m.delayMs <= 60 ? 0 : m.delayMs <= 150 ? 1 : 2;
+    rows.push(['Buffering', `${m.delayMs} ms held back to smooth playback${m.freezes ? `; ${m.freezes} freeze${m.freezes === 1 ? '' : 's'}` : ''}.`, m.freezes ? Math.max(level, 1) : level]);
+  }
+  if (m.encoder) rows.push(['PC encodes with', m.encoder + '.', /processor/.test(m.encoder) ? 1 : 0]);
+  if (m.decoder) rows.push(['This device decodes with', `${m.hardwareDecode ? 'its graphics' : m.hardwareDecode === false ? 'its processor' : m.decoder}.`, 0]);
+  return rows;
+}
+function describeHttps(h) {
+  if (!h) return [];
+  if (h.connect_ms == null) return [['Connection', `The PC did not answer at ${h.address}.`, 2]];
+  const level = h.connect_ms <= 30 ? 0 : h.connect_ms <= 80 ? 1 : 2;
+  return [['Connection', `To ${h.address} over ${NET_NAMES[h.network] || h.network}: connecting takes ${h.connect_ms} ms, the secure handshake ${h.tls_ms} ms, and the PC answers in ${h.reply_ms} ms.` +
+    (h.failures ? ` ${h.failures} of 5 tries failed.` : ''), h.failures ? 2 : level]];
+}
+function verdictOf(rows) {
+  const worst = rows.reduce((w, r) => Math.max(w, r[2]), 0);
+  const poor = rows.filter(r => r[2] === worst && worst > 0).map(r => r[0].toLowerCase());
+  const text = worst === 0 ? 'Good: nothing here should get in the way.'
+    : worst === 1 ? `Fair: usable, but watch the ${poor.join(' and ')}.`
+    : `Poor: expect lag or stutters, mostly from the ${poor.join(' and ')}.`;
+  return [worst, text];
+}
+function rowsHtml(rows) {
+  const box = document.createElement('div'); box.className = 'linkrows';
+  for (const [label, text, level] of rows) {
+    box.append(Object.assign(document.createElement('b'), { textContent: label }));
+    box.append(Object.assign(document.createElement('span'), { textContent: text, className: level ? `l${level}` : '' }));
+  }
+  return box;
+}
+const pad2 = n => String(n).padStart(2, '0');
+const whenText = t => { const d = new Date(t); return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+
+function openLink(title) {
+  linkBox.hidden = false;
+  $('linktitle').textContent = title;
+  linkBody.textContent = '';
+  linkBtns.textContent = '';
+}
+function closeLink() { linkBox.hidden = true; if (current) view.focus(); }
+$('linkclose').onclick = closeLink;
+linkBox.addEventListener('click', e => { if (e.target === linkBox) closeLink(); });
+$('linkbtn').onclick = () => linkCheck();
+$('linkpick').onclick = () => linkCheck();
+if (nativeHost) $('linkpick').hidden = false;
+
+async function linkCheck() {
+  if (checking) return;
+  checking = true;
+  openLink('Link check');
+  linkBody.append(Object.assign(document.createElement('p'), { className: 'hint', textContent: 'Measuring for 5 seconds…' }));
+  try {
+    // This window's stream, or (in the main window) every open app window's.
+    const streams = [];
+    let gathering = null;
+    if (pc) streams.push(measureStream());
+    else if (nativeHost && window.__TAURI__?.event) {
+      const found = [];
+      const stop = await window.__TAURI__.event.listen('link-stats', ({ payload: p }) => { if (p.hostId === nativeHost && p.stream) found.push(p.stream); });
+      await window.__TAURI__.event.emit('link-ask', { hostId: nativeHost });
+      gathering = new Promise(r => setTimeout(() => { stop(); r(found); }, 6500));
+    }
+    const https = nativeHost ? native.invoke('link_probe', { hostId: nativeHost }).catch(() => null) : Promise.resolve(null);
+    const measured = (await Promise.all(streams)).filter(Boolean).concat(gathering ? await gathering : []);
+    const probe = await https;
+    const report = { time: Date.now(), host: identity?.host || document.title, https: probe, streams: measured };
+    showReport(report);
+    if (nativeHost) native.invoke('save_link_report', { hostId: nativeHost, report: { ...report, verdict: report.verdict } }).catch(() => {});
+  } catch (e) {
+    linkBody.textContent = plain(e);
+  }
+  checking = false;
+}
+function showReport(report) {
+  openLink(`Link check · ${whenText(report.time)}`);
+  const all = [...describeHttps(report.https)];
+  for (const m of report.streams) all.push(...describeStream(m));
+  const [level, text] = verdictOf(all);
+  report.verdict = level;
+  report.summary = text;
+  linkBody.append(Object.assign(document.createElement('div'), { className: `verdict l${level}`, textContent: text }));
+  if (report.https) linkBody.append(rowsHtml(describeHttps(report.https)));
+  for (const m of report.streams) {
+    if (report.streams.length > 1 || !current) linkBody.append(Object.assign(document.createElement('h3'), { textContent: m.title }));
+    linkBody.append(rowsHtml(describeStream(m)));
+  }
+  if (!report.streams.length) linkBody.append(Object.assign(document.createElement('p'), { className: 'hint',
+    textContent: 'Nothing is streaming, so only the connection was checked. Open a screen or an app window to check the picture too.' }));
+  linkBtns.append(Object.assign(document.createElement('button'), { textContent: 'Check again', onclick: () => linkCheck() }));
+  if (nativeHost) linkBtns.append(Object.assign(document.createElement('button'), { textContent: 'Earlier checks', onclick: showHistory }));
+  linkBtns.append(Object.assign(document.createElement('button'), { textContent: 'Close', onclick: closeLink }));
+}
+async function showHistory() {
+  const reports = await native.invoke('link_reports', { hostId: nativeHost }).catch(() => []);
+  openLink('Earlier link checks');
+  if (!reports.length) linkBody.textContent = 'No earlier checks of this PC on this device.';
+  else {
+    const table = document.createElement('table'); table.className = 'history';
+    table.innerHTML = '<tr><th>When</th><th>Result</th><th>Route</th><th>Delay</th><th>Lost</th><th>Frames</th></tr>';
+    for (const r of reports) {
+      const s = r.streams?.[0] || {};
+      const tr = document.createElement('tr');
+      const route = s.route || r.https?.network;
+      for (const text of [whenText(r.time), ['Good', 'Fair', 'Poor'][r.verdict] ?? '', NET_NAMES[route] || '',
+        s.rttMs != null ? `${s.rttMs} ms` : r.https?.connect_ms != null ? `${r.https.connect_ms} ms` : '',
+        s.lossPct != null ? `${s.lossPct}%` : '', s.fps != null ? `${s.fps}/s` : '']) tr.append(Object.assign(document.createElement('td'), { textContent: text }));
+      tr.onclick = () => showReport(r);
+      tr.style.cursor = 'pointer';
+      table.append(tr);
+    }
+    linkBody.append(table, Object.assign(document.createElement('p'), { className: 'hint', textContent: 'The last 20 checks, kept on this device. Choose one to see it in full.' }));
+  }
+  linkBtns.append(Object.assign(document.createElement('button'), { textContent: 'Check now', onclick: () => linkCheck() }));
+  linkBtns.append(Object.assign(document.createElement('button'), { textContent: 'Close', onclick: closeLink }));
+}
+// An app window answers the main window's link check with its own figures.
+if (appEntry) window.__TAURI__?.event?.listen('link-ask', async ({ payload: p }) => {
+  if (p.hostId !== nativeHost || !pc) return;
+  const stream = await measureStream();
+  if (stream) window.__TAURI__.event.emit('link-stats', { hostId: nativeHost, stream });
+});
+
+showMode();
+start();
+</script>
+</body>
+</html>

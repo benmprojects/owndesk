@@ -1,0 +1,729 @@
+//! One viewer connection: a WebRTC peer that sends the window as H.264 video
+//! and receives input events on a data channel.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, anyhow};
+use rtc::interceptor::{Attribute, Interceptor, Packet, Slot, StreamInfo, TaggedPacket};
+use rtc::media::Sample;
+use rtc::rtcp::payload_feedbacks::full_intra_request::FullIntraRequest;
+use rtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
+use rtc::sansio::Protocol;
+use rtc::peer_connection::configuration::media_engine::{MIME_TYPE_H264, MIME_TYPE_OPUS};
+use rtc::rtp_transceiver::rtp_sender::{
+    RTCRtpCodec, RTCRtpCodecParameters, RTCRtpCodingParameters, RTCRtpEncodingParameters,
+    RtpCodecKind,
+};
+use tokio::sync::mpsc;
+use webrtc::data_channel::{DataChannel, DataChannelEvent};
+use webrtc::media_stream::MediaStreamTrack;
+use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
+use webrtc::media_stream::track_local::{TrackLocal, TrackLocalEvent};
+use webrtc::peer_connection::{
+    MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler,
+    RTCConfigurationBuilder, RTCIceGatheringState, RTCPeerConnectionState, RTCSessionDescription,
+    Registry, register_default_interceptors,
+};
+use webrtc::runtime::{Runtime, default_runtime};
+
+use crate::{audio, capture, desktop, input};
+
+const FPS: u32 = 30;
+const BITRATE_BPS: u32 = 6_000_000;
+
+/// What a session streams and sends input to.
+#[derive(Clone, Copy)]
+pub enum Source {
+    /// A single application window, by handle.
+    Window(usize),
+    /// One monitor or all of them (keeps working when the PC is locked).
+    Desktop(desktop::Screen),
+}
+
+impl Source {
+    fn describe(&self) -> String {
+        match self {
+            Source::Window(hwnd) => format!("window {hwnd:#x}"),
+            Source::Desktop(screen) => format!("the desktop ({screen:?})"),
+        }
+    }
+}
+
+fn runtime() -> Arc<dyn Runtime> {
+    static RUNTIME: OnceLock<Arc<dyn Runtime>> = OnceLock::new();
+    Arc::clone(RUNTIME.get_or_init(|| default_runtime().expect("tokio runtime feature enabled")))
+}
+
+/// Lets the viewer's keyframe requests (PLI and FIR) through to this program.
+///
+/// Incoming RTCP normally stops inside the WebRTC stack, which answers things
+/// like retransmission requests itself. A keyframe request is the one kind
+/// only the encoder can answer, so this marks those for delivery to the app.
+#[derive(Default)]
+struct KeyframeRequestForwarder {
+    read_queue: VecDeque<TaggedPacket>,
+    write_queue: VecDeque<TaggedPacket>,
+}
+
+impl Protocol<TaggedPacket, TaggedPacket, ()> for KeyframeRequestForwarder {
+    type Rout = TaggedPacket;
+    type Wout = TaggedPacket;
+    type Eout = ();
+    type Error = rtc::shared::error::Error;
+    type Time = Instant;
+
+    fn handle_read(&mut self, mut msg: TaggedPacket) -> Result<(), Self::Error> {
+        if let Packet::Rtcp(packets) = &msg.message.packet {
+            let requests: Vec<Box<dyn rtc::rtcp::Packet>> = packets
+                .iter()
+                .filter(|packet| {
+                    let payload = packet.as_any();
+                    payload.is::<PictureLossIndication>() || payload.is::<FullIntraRequest>()
+                })
+                .cloned()
+                .collect();
+            if requests.is_empty() {
+                return Ok(());
+            }
+            msg.message.packet = Packet::Rtcp(requests);
+            msg.message.add(Attribute::DeliverToApplication);
+        }
+        self.read_queue.push_back(msg);
+        Ok(())
+    }
+
+    fn poll_read(&mut self) -> Option<Self::Rout> {
+        self.read_queue.pop_front()
+    }
+
+    fn handle_write(&mut self, msg: TaggedPacket) -> Result<(), Self::Error> {
+        self.write_queue.push_back(msg);
+        Ok(())
+    }
+
+    fn poll_write(&mut self) -> Option<Self::Wout> {
+        self.write_queue.pop_front()
+    }
+}
+
+impl Interceptor for KeyframeRequestForwarder {
+    fn bind_local_stream(&mut self, _info: &StreamInfo) {}
+    fn unbind_local_stream(&mut self, _info: &StreamInfo) {}
+    fn bind_remote_stream(&mut self, _info: &StreamInfo) {}
+    fn unbind_remote_stream(&mut self, _info: &StreamInfo) {}
+}
+
+/// Who a session belongs to.
+#[derive(Clone)]
+pub struct Owner {
+    /// The paired device's id. In the window helper it is passed on by the
+    /// LocalSystem helper, which has already checked the device.
+    pub device_id: String,
+    pub name: String,
+    /// False for a view-only device: its input is dropped.
+    pub control: bool,
+    /// False in the window helper: the LocalSystem helper writes the audit
+    /// record for sessions it hands over.
+    pub audit: bool,
+}
+
+impl Source {
+    /// What makes two sessions "the same": opening the same window or screen
+    /// again replaces the earlier session instead of adding another.
+    fn key(&self) -> String {
+        match self {
+            Source::Window(hwnd) => format!("window:{hwnd}"),
+            Source::Desktop(screen) => format!("screen:{screen:?}"),
+        }
+    }
+}
+
+/// How many windows and screens one device may stream at once.
+pub const MAX_SESSIONS_PER_DEVICE: usize = 6;
+
+/// One session that is streaming (or about to).
+struct Active {
+    done: Done,
+    device_id: String,
+    source: String,
+}
+
+/// Every session streaming now. One device at a time may connect, and it may
+/// open several windows (each its own session); a new device ends the
+/// sessions of any other.
+static ACTIVE: Mutex<Vec<Active>> = Mutex::new(Vec::new());
+
+/// Ends a session; carries the reason shown to the viewer.
+pub type Done = mpsc::Sender<&'static str>;
+
+/// The devices with a session streaming now.
+pub fn active_owners() -> Vec<String> {
+    let mut owners: Vec<String> = ACTIVE.lock().unwrap().iter().map(|a| a.device_id.clone()).collect();
+    owners.sort();
+    owners.dedup();
+    owners
+}
+
+/// Ends the sessions that `which` picks, telling each viewer `why`.
+fn end_where(which: impl Fn(&Active) -> bool, why: &'static str) {
+    let mut active = ACTIVE.lock().unwrap();
+    active.retain(|a| {
+        if which(a) {
+            let _ = a.done.try_send(why);
+            false
+        } else {
+            true
+        }
+    });
+}
+
+/// Ends every session of one device.
+pub fn end_device(device_id: &str, why: &'static str) {
+    end_where(|a| a.device_id == device_id, why);
+}
+
+/// Ends the sessions of every device except `device_id`.
+pub fn end_others(device_id: &str, why: &'static str) {
+    end_where(|a| a.device_id != device_id, why);
+}
+
+/// Ends every session.
+pub fn end_all(why: &'static str) {
+    end_where(|_| true, why);
+}
+
+/// Thrown by `create` when a device already has the most sessions allowed.
+#[derive(Debug)]
+pub struct TooMany;
+
+impl std::fmt::Display for TooMany {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "This device already has {MAX_SESSIONS_PER_DEVICE} windows open on this PC. Close one first.")
+    }
+}
+
+impl std::error::Error for TooMany {}
+
+/// The session bars on show, one per device however many of its windows are
+/// open, with how many sessions are using each.
+static BARS: Mutex<Vec<(String, usize, Option<Box<dyn Send>>)>> = Mutex::new(Vec::new());
+
+/// Keeps a device's session bar up while held; the last one dropped hides it.
+struct BarHold(String);
+
+fn hold_bar(owner: &Owner) -> BarHold {
+    let mut bars = BARS.lock().unwrap();
+    if let Some(entry) = bars.iter_mut().find(|(id, ..)| *id == owner.device_id) {
+        entry.1 += 1;
+    } else {
+        // The person at the PC sees who is connected, and can cut them off:
+        // Disconnect ends every session of that device.
+        let device = owner.device_id.clone();
+        let bar = crate::show_session_bar(
+            owner,
+            Box::new(move || end_device(&device, "The person at the PC ended the session.")),
+        );
+        bars.push((owner.device_id.clone(), 1, bar));
+    }
+    BarHold(owner.device_id.clone())
+}
+
+impl Drop for BarHold {
+    fn drop(&mut self) {
+        let finished = {
+            let mut bars = BARS.lock().unwrap();
+            let Some(at) = bars.iter().position(|(id, ..)| *id == self.0) else { return };
+            bars[at].1 -= 1;
+            (bars[at].1 == 0).then(|| bars.remove(at))
+        };
+        drop(finished); // hides the bar, outside the lock
+    }
+}
+
+/// The title of a window, for keeping the viewer's window title up to date.
+fn window_title(hwnd: usize) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    let mut buffer = [0u16; 512];
+    let hwnd = windows::Win32::Foundation::HWND(hwnd as *mut std::ffi::c_void);
+    let len = unsafe { GetWindowTextW(hwnd, &mut buffer) };
+    String::from_utf16_lossy(&buffer[..len.max(0) as usize])
+}
+
+struct Handler {
+    control: bool,
+    /// Where input goes; emptied when the session ends, which stops the input
+    /// thread (and puts back a window that was fitted to a phone).
+    input: InputSlot,
+    gathered: mpsc::Sender<()>,
+    connected: mpsc::Sender<()>,
+    done: Done,
+    /// The viewer's data channel, so the end of the session can be announced.
+    channel: Arc<Mutex<Option<Arc<dyn DataChannel>>>>,
+    /// The viewer turned sound on or off.
+    sound: mpsc::Sender<bool>,
+}
+
+#[async_trait::async_trait]
+impl PeerConnectionEventHandler for Handler {
+    async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
+        if state == RTCIceGatheringState::Complete {
+            let _ = self.gathered.try_send(());
+        }
+    }
+
+    async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        println!("viewer connection: {state}");
+        match state {
+            RTCPeerConnectionState::Connected => {
+                let _ = self.connected.try_send(());
+            }
+            RTCPeerConnectionState::Failed
+            | RTCPeerConnectionState::Disconnected
+            | RTCPeerConnectionState::Closed => {
+                let _ = self.done.try_send("The connection to the host ended.");
+            }
+            _ => {}
+        }
+    }
+
+    async fn on_data_channel(&self, channel: Arc<dyn DataChannel>) {
+        *self.channel.lock().unwrap() = Some(Arc::clone(&channel));
+        let input = Arc::clone(&self.input);
+        let control = self.control;
+        let done = self.done.clone();
+        let sound = self.sound.clone();
+        runtime().spawn(Box::pin(async move {
+            while let Some(event) = channel.poll().await {
+                match event {
+                    DataChannelEvent::OnMessage(message) => {
+                        if std::env::var_os("OWNDESK_LOG_INPUT").is_some() {
+                            eprintln!("input: {}", String::from_utf8_lossy(&message.data));
+                        }
+                        // The viewer is leaving: end now rather than waiting
+                        // to notice the connection has gone.
+                        if message.data.starts_with(br#"{"t":"bye""#) {
+                            let _ = done.try_send("The viewer disconnected.");
+                            break;
+                        }
+                        // Sound on or off (listening is part of viewing, so
+                        // a view-only device may too).
+                        if message.data.starts_with(br#"{"t":"sound""#) {
+                            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&message.data) {
+                                let _ = sound.try_send(value["on"].as_bool().unwrap_or(false));
+                            }
+                            continue;
+                        }
+                        if !control {
+                            continue; // view-only device
+                        }
+                        match serde_json::from_slice::<input::InputEvent>(&message.data) {
+                            Ok(event) => {
+                                if let Some(input) = input.lock().unwrap().as_ref() {
+                                    let _ = input.send(event);
+                                }
+                            }
+                            Err(e) => eprintln!("ignored input message: {e}"),
+                        }
+                    }
+                    DataChannelEvent::OnClose => break,
+                    _ => {}
+                }
+            }
+        }));
+    }
+}
+
+type InputSlot = Arc<Mutex<Option<std::sync::mpsc::Sender<input::InputEvent>>>>;
+
+/// Stops a background task when the session that owns it ends.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Sound already being sent to a device, by program (0 for the whole PC), so
+/// two windows of one app don't both play its sound.
+static SOUND_TAKEN: Mutex<Vec<(String, u32)>> = Mutex::new(Vec::new());
+
+/// Holds a device's claim on a program's sound; let go when dropped.
+struct SoundClaim(String, u32);
+
+impl Drop for SoundClaim {
+    fn drop(&mut self) {
+        SOUND_TAKEN.lock().unwrap().retain(|(d, p)| !(*d == self.0 && *p == self.1));
+    }
+}
+
+/// Starts capturing the sound for `source`: the whole PC for a screen, the
+/// app's own sound for a window.
+async fn start_sound(source: Source, device: &str) -> Result<(audio::Capture, mpsc::Receiver<Vec<u8>>, SoundClaim), String> {
+    let (target, pid) = match source {
+        Source::Desktop(_) => (audio::Target::Everything, 0),
+        Source::Window(hwnd) => {
+            let pid = audio::window_process(hwnd);
+            (audio::Target::Process(pid), pid)
+        }
+    };
+    {
+        let mut taken = SOUND_TAKEN.lock().unwrap();
+        if taken.iter().any(|(d, p)| d == device && *p == pid) {
+            return Err("This app's sound is already playing in its other window.".into());
+        }
+        taken.push((device.to_string(), pid));
+    }
+    let claim = SoundClaim(device.to_string(), pid);
+    match tokio::task::spawn_blocking(move || audio::start(target)).await {
+        Ok(Ok((capture, packets))) => Ok((capture, packets, claim)),
+        Ok(Err(e)) => Err(format!("Sound is not available: {e:#}")),
+        Err(e) => Err(format!("Sound is not available: {e}")),
+    }
+}
+
+/// Answers a viewer's WebRTC offer and starts streaming `source` once connected.
+pub async fn create(source: Source, offer: RTCSessionDescription, owner: Owner) -> Result<RTCSessionDescription> {
+    // Refuse early, before any network setup, if the device has too many open.
+    {
+        let key = source.key();
+        let open = ACTIVE
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|a| a.device_id == owner.device_id && a.source != key)
+            .count();
+        if open >= MAX_SESSIONS_PER_DEVICE {
+            return Err(TooMany.into());
+        }
+    }
+    let video_codec = RTCRtpCodecParameters {
+        rtp_codec: RTCRtpCodec {
+            mime_type: MIME_TYPE_H264.to_owned(),
+            clock_rate: 90000,
+            channels: 0,
+            sdp_fmtp_line: "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f"
+                .to_owned(),
+            rtcp_feedback: vec![],
+        },
+        payload_type: 102,
+        ..Default::default()
+    };
+
+    let audio_codec = RTCRtpCodecParameters {
+        rtp_codec: RTCRtpCodec {
+            mime_type: MIME_TYPE_OPUS.to_owned(),
+            clock_rate: 48000,
+            channels: 2,
+            sdp_fmtp_line: "minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1".to_owned(),
+            rtcp_feedback: vec![],
+        },
+        payload_type: 111,
+        ..Default::default()
+    };
+
+    let mut media_engine = MediaEngine::default();
+    media_engine.register_codec(video_codec.clone(), RtpCodecKind::Video)?;
+    media_engine.register_codec(audio_codec.clone(), RtpCodecKind::Audio)?;
+    let registry = register_default_interceptors(Registry::new(), &mut media_engine)?;
+    // Last in the chain, so the built-in interceptors see all RTCP first.
+    let registry = registry.with(Slot::from(14_000), KeyframeRequestForwarder::default());
+
+    // No STUN/TURN servers yet: this build is for viewers on the same network.
+    let config = RTCConfigurationBuilder::new().build();
+
+    let (gathered_tx, mut gathered_rx) = mpsc::channel::<()>(1);
+    let (connected_tx, mut connected_rx) = mpsc::channel::<()>(1);
+    let (done_tx, mut done_rx) = mpsc::channel::<&'static str>(4);
+    let (sound_tx, mut sound_rx) = mpsc::channel::<bool>(4);
+    let channel: Arc<Mutex<Option<Arc<dyn DataChannel>>>> = Default::default();
+
+    // The desktop area on screen, shared so input lands where the picture shows.
+    let shown: desktop::SharedRect = Default::default();
+    let input: InputSlot = Arc::new(Mutex::new(Some(match source {
+        Source::Window(hwnd) => input::spawn_worker(hwnd),
+        Source::Desktop(_) => input::spawn_desktop_worker(Arc::clone(&shown)),
+    })));
+    let input_slot = Arc::clone(&input);
+    let handler = Arc::new(Handler {
+        control: owner.control,
+        input,
+        gathered: gathered_tx,
+        connected: connected_tx,
+        done: done_tx.clone(),
+        channel: Arc::clone(&channel),
+        sound: sound_tx,
+    });
+
+    let peer = PeerConnectionBuilder::new()
+        .with_configuration(config)
+        .with_media_engine(media_engine)
+        .with_interceptor_registry(registry)
+        .with_handler(handler)
+        .with_runtime(runtime())
+        .with_udp_addrs(vec!["0.0.0.0:0".to_string()])
+        .build()
+        .await?;
+
+    let ssrc = rand::random::<u32>();
+    let track = Arc::new(TrackLocalStaticSample::new(
+        Instant::now(),
+        MediaStreamTrack::new(
+            "owndesk".to_string(),
+            "owndesk-video".to_string(),
+            "owndesk-video".to_string(),
+            RtpCodecKind::Video,
+            vec![RTCRtpEncodingParameters {
+                rtp_coding_parameters: RTCRtpCodingParameters {
+                    ssrc: Some(ssrc),
+                    ..Default::default()
+                },
+                codec: video_codec.rtp_codec.clone(),
+                ..Default::default()
+            }],
+        ),
+    )?);
+    let sender = peer.add_track(Arc::clone(&track) as Arc<dyn TrackLocal>).await?;
+
+    // Sound, sent only while the viewer has it turned on.
+    let audio_ssrc = rand::random::<u32>();
+    let audio_track = Arc::new(TrackLocalStaticSample::new(
+        Instant::now(),
+        MediaStreamTrack::new(
+            "owndesk-audio".to_string(),
+            "owndesk-audio".to_string(),
+            "owndesk-audio".to_string(),
+            RtpCodecKind::Audio,
+            vec![RTCRtpEncodingParameters {
+                rtp_coding_parameters: RTCRtpCodingParameters {
+                    ssrc: Some(audio_ssrc),
+                    ..Default::default()
+                },
+                codec: audio_codec.rtp_codec.clone(),
+                ..Default::default()
+            }],
+        ),
+    )?);
+    let audio_sender = peer.add_track(Arc::clone(&audio_track) as Arc<dyn TrackLocal>).await?;
+
+    peer.set_remote_description(offer).await?;
+    let answer = peer.create_answer(None).await?;
+    peer.set_local_description(answer).await?;
+
+    // Signalling is a single request/response, so wait for all ICE candidates.
+    let _ = tokio::time::timeout(Duration::from_secs(5), gathered_rx.recv()).await;
+    let local = peer
+        .local_description()
+        .await
+        .ok_or_else(|| anyhow!("no local description was generated"))?;
+
+    // Another device's sessions end; so does this device's earlier session of
+    // the same window or screen (it was opened again).
+    let source_key = source.key();
+    end_others(&owner.device_id, "Another device connected to this PC.");
+    end_where(
+        |a| a.device_id == owner.device_id && a.source == source_key,
+        "This was opened again in another window.",
+    );
+    ACTIVE.lock().unwrap().push(Active {
+        done: done_tx.clone(),
+        device_id: owner.device_id.clone(),
+        source: source_key,
+    });
+
+    tokio::spawn(async move {
+        let mine = done_tx.clone();
+        let mut why = "The session ended.";
+        let outcome = async {
+            tokio::select! {
+                _ = connected_rx.recv() => {}
+                reason = done_rx.recv() => {
+                    why = reason.unwrap_or(why);
+                    return Ok(());
+                }
+                _ = tokio::time::sleep(Duration::from_secs(30)) => {
+                    return Err(anyhow!("viewer did not connect within 30 seconds"));
+                }
+            }
+            if owner.audit {
+                crate::audit::record(crate::audit::Event::SessionStarted, &format!("\"{}\" ({}) is {} {}", owner.name, owner.device_id, if owner.control { "controlling" } else { "viewing" }, source.describe()));
+            }
+            let _bar = hold_bar(&owner);
+
+            let payload_type = sender
+                .get_parameters()
+                .await?
+                .rtp_parameters
+                .codecs
+                .first()
+                .map(|codec| codec.payload_type)
+                .ok_or_else(|| anyhow!("the viewer's browser did not accept H.264"))?;
+
+            // When the viewer's decoder loses its place it asks for a keyframe.
+            let keyframe = Arc::new(AtomicBool::new(false));
+            let requests = Arc::clone(&keyframe);
+            let feedback = Arc::clone(&track);
+            let feedback_task = tokio::spawn(async move {
+                while let Some(TrackLocalEvent::OnRtcpPacket(_)) = feedback.poll().await {
+                    if !requests.swap(true, Ordering::SeqCst) {
+                        println!("viewer asked for a keyframe");
+                    }
+                }
+            });
+
+            let (_pipeline, mut frames): (Box<dyn Send>, _) = match source {
+                Source::Window(hwnd) => {
+                    let (p, r) = capture::start(hwnd, FPS, BITRATE_BPS, keyframe)?;
+                    println!("streaming window {hwnd:#x}");
+                    (Box::new(p), r)
+                }
+                Source::Desktop(screen) => {
+                    let (p, r) = desktop::start(screen, FPS, BITRATE_BPS, keyframe, shown)?;
+                    println!("streaming the console desktop ({screen:?})");
+                    (Box::new(p), r)
+                }
+            };
+            let _stop_feedback = AbortOnDrop(feedback_task);
+
+            // An app window's title changes (a document name, a browser tab);
+            // pass it on so the viewer's window can show it.
+            let mut title_check = tokio::time::interval(Duration::from_secs(2));
+            let mut last_title = String::new();
+
+            // Sound: an older viewer offers no audio, and then there is none.
+            let audio_payload = audio_sender
+                .get_parameters()
+                .await
+                .ok()
+                .and_then(|p| p.rtp_parameters.codecs.first().map(|c| c.payload_type));
+            let mut sound: Option<(audio::Capture, mpsc::Receiver<Vec<u8>>, SoundClaim)> = None;
+
+            // For the viewer's link check: what this PC sends, every 5 s.
+            let mut info_tick = tokio::time::interval(Duration::from_secs(5));
+            let (mut frames_sent, mut counted_since) = (0u32, Instant::now());
+
+            loop {
+                tokio::select! {
+                    reason = done_rx.recv() => {
+                        why = reason.unwrap_or(why);
+                        break;
+                    }
+                    _ = title_check.tick(), if matches!(source, Source::Window(_)) => {
+                        let Source::Window(hwnd) = source else { continue };
+                        let title = tokio::task::spawn_blocking(move || window_title(hwnd)).await.unwrap_or_default();
+                        if title != last_title && !title.trim().is_empty() {
+                            let open = channel.lock().unwrap().clone();
+                            if let Some(open) = open {
+                                let notice = serde_json::json!({ "t": "title", "s": title }).to_string();
+                                if open.send_text(&notice).await.is_ok() {
+                                    last_title = title;
+                                }
+                            }
+                        }
+                    }
+                    _ = info_tick.tick() => {
+                        let seconds = counted_since.elapsed().as_secs_f64().max(0.5);
+                        let notice = serde_json::json!({
+                            "t": "info",
+                            "encoder": crate::encoder::last_used(),
+                            "sent_fps": (f64::from(frames_sent) / seconds * 10.0).round() / 10.0,
+                            "target_fps": FPS,
+                            "target_kbps": BITRATE_BPS / 1000,
+                            "sound": sound.is_some(),
+                        });
+                        (frames_sent, counted_since) = (0, Instant::now());
+                        let open = channel.lock().unwrap().clone();
+                        if let Some(open) = open {
+                            let _ = open.send_text(&notice.to_string()).await;
+                        }
+                    }
+                    wanted = sound_rx.recv() => {
+                        let Some(on) = wanted else { continue };
+                        if !on {
+                            sound = None; // stops the capture
+                            continue;
+                        }
+                        if sound.is_some() {
+                            continue;
+                        }
+                        let answer = match audio_payload {
+                            None => Err("This viewer can't play sound; update the owndesk app.".to_string()),
+                            Some(_) => start_sound(source, &owner.device_id).await,
+                        };
+                        let notice = match answer {
+                            Ok(started) => {
+                                sound = Some(started);
+                                serde_json::json!({ "t": "sound", "on": true })
+                            }
+                            Err(why) => serde_json::json!({ "t": "sound", "on": false, "why": why }),
+                        };
+                        let open = channel.lock().unwrap().clone();
+                        if let Some(open) = open {
+                            let _ = open.send_text(&notice.to_string()).await;
+                        }
+                    }
+                    packet = async {
+                        match sound.as_mut() {
+                            Some((_, packets, _)) => packets.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        let (Some(packet), Some(payload_type)) = (packet, audio_payload) else {
+                            sound = None; // the capture stopped
+                            continue;
+                        };
+                        let sample = Sample {
+                            data: bytes::Bytes::from(packet),
+                            duration: Duration::from_millis(20),
+                            ..Sample::new(Instant::now())
+                        };
+                        let _ = audio_track.sample_writer(audio_ssrc, payload_type).write_sample(&sample).await;
+                    }
+                    frame = frames.recv() => {
+                        let Some(frame) = frame else { // window closed
+                            why = "The window was closed on the PC.";
+                            break;
+                        };
+                        let sample = Sample {
+                            data: frame.data,
+                            duration: frame.duration,
+                            ..Sample::new(Instant::now())
+                        };
+                        frames_sent += 1;
+                        if let Err(e) = track.sample_writer(ssrc, payload_type).write_sample(&sample).await {
+                            eprintln!("send error: {e}");
+                        }
+                    }
+                }
+            }
+            anyhow::Ok(())
+        }
+        .await;
+
+        if let Err(e) = outcome {
+            eprintln!("session ended: {e}");
+        } else {
+            println!("session ended");
+        }
+        if owner.audit {
+            crate::audit::record(crate::audit::Event::SessionEnded, &format!("\"{}\" ({}) {}", owner.name, owner.device_id, source.describe()));
+        }
+        ACTIVE.lock().unwrap().retain(|a| !a.done.same_channel(&mine));
+        // Stop the input thread once it has applied what is queued.
+        input_slot.lock().unwrap().take();
+        // Tell the viewer why, so it doesn't sit on a frozen picture.
+        let open = channel.lock().unwrap().take();
+        if let Some(open) = open {
+            let notice = serde_json::json!({ "t": "end", "why": why }).to_string();
+            if open.send_text(&notice).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+        let _ = peer.close().await;
+    });
+
+    Ok(local)
+}

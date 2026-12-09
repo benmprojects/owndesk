@@ -1,0 +1,566 @@
+//! Clipboard sync and file transfer with a host (Phase 6). Everything goes over
+//! the pinned HTTPS connection; the host allows it only while this device has
+//! a session open, and only with the clipboard or files permission.
+//!
+//! Clipboard: one watcher per host, however many of its windows are open. It
+//! waits on the host for the PC's clipboard to change and copies text (and, on
+//! Windows, pictures) here; copied files are offered to the viewer. On Windows
+//! it also sends what is copied here to the PC. On Android, sending is the
+//! "Paste to PC" button, because Android shows a notice whenever an app reads
+//! the clipboard.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tauri::{AppHandle, Emitter};
+
+use crate::{fail, net, session, set_session, sign_in_to, store};
+
+/// The size of each piece of a file sent or fetched (the host's limit).
+const CHUNK: usize = 4 << 20;
+
+/// What the host said: status and body.
+struct Answer {
+    status: u16,
+    body: Vec<u8>,
+}
+
+impl Answer {
+    fn json(&self) -> Result<Value, String> {
+        serde_json::from_slice(&self.body).map_err(|e| fail(0, format!("the PC sent an unexpected reply: {e}")))
+    }
+
+    fn ok(self) -> Result<Answer, String> {
+        if self.status == 200 { Ok(self) } else { Err(fail(self.status, String::from_utf8_lossy(&self.body).trim())) }
+    }
+}
+
+/// One call to the host, signed in (again, once, if the session lapsed).
+async fn call(host_id: &str, method: &str, path: &str, body: Vec<u8>, kind: Option<&str>, limit: Duration) -> Result<Answer, String> {
+    let host = store::find_host(host_id).map_err(crate::err0)?;
+    for attempt in 0..2 {
+        if session(&host.id).is_none() {
+            sign_in_to(&host).await?;
+        }
+        let (token, address) = session(&host.id).ok_or_else(|| fail(401, "not signed in"))?;
+        let reply = net::request_raw(&address, host.port, &host.id, method, path, Some(&token), body.clone(), kind, limit)
+            .await
+            .map_err(crate::err0)?;
+        if reply.status == 401 && attempt == 0 {
+            set_session(&host.id, None);
+            continue;
+        }
+        return Ok(Answer { status: reply.status, body: reply.body });
+    }
+    Err(fail(401, "the PC would not accept this device"))
+}
+
+async fn call_json(host_id: &str, method: &str, path: &str, body: Value) -> Result<Value, String> {
+    let body = serde_json::to_vec(&body).unwrap_or_default();
+    call(host_id, method, path, body, Some("application/json"), Duration::from_secs(30)).await?.ok()?.json()
+}
+
+// ── Clipboard ────────────────────────────────────────────────────────────────
+
+struct Watch {
+    users: u32,
+    stop: Arc<AtomicBool>,
+}
+
+static WATCHES: Mutex<Option<HashMap<String, Watch>>> = Mutex::new(None);
+
+/// Starts syncing the clipboard with a host (each viewer window calls this;
+/// one watcher runs per host).
+#[tauri::command]
+pub fn clip_watch(app: AppHandle, host_id: String) {
+    let mut guard = WATCHES.lock().unwrap();
+    let watches = guard.get_or_insert_with(HashMap::new);
+    if let Some(watch) = watches.get_mut(&host_id) {
+        if !watch.stop.load(Ordering::SeqCst) {
+            watch.users += 1;
+            return;
+        }
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    watches.insert(host_id.clone(), Watch { users: 1, stop: Arc::clone(&stop) });
+    tauri::async_runtime::spawn(watch(app, host_id, stop));
+}
+
+/// A viewer window stopped (the last one stops the watcher).
+#[tauri::command]
+pub fn clip_unwatch(host_id: String) {
+    let mut guard = WATCHES.lock().unwrap();
+    if let Some(watch) = guard.as_mut().and_then(|w| w.get_mut(&host_id)) {
+        watch.users = watch.users.saturating_sub(1);
+        if watch.users == 0 {
+            watch.stop.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+async fn watch(app: AppHandle, host_id: String, stop: Arc<AtomicBool>) {
+    #[cfg(windows)]
+    let local = tauri::async_runtime::spawn(send_local_copies(app.clone(), host_id.clone(), Arc::clone(&stop)));
+    let mut seq = match call(&host_id, "GET", "/api/clipboard", Vec::new(), None, Duration::from_secs(15)).await.and_then(Answer::ok) {
+        Ok(answer) => answer.json().ok().and_then(|v| v["seq"].as_u64()).unwrap_or(0),
+        Err(e) => {
+            let _ = app.emit("clip", json!({ "hostId": host_id, "kind": "error", "why": e }));
+            stop.store(true, Ordering::SeqCst);
+            return;
+        }
+    };
+    while !stop.load(Ordering::SeqCst) {
+        let path = format!("/api/clipboard?since={seq}");
+        match call(&host_id, "GET", &path, Vec::new(), None, Duration::from_secs(45)).await {
+            Ok(answer) if answer.status == 200 => {
+                let Ok(change) = answer.json() else { continue };
+                let new = change["seq"].as_u64().unwrap_or(seq);
+                if new == seq {
+                    continue; // nothing changed; ask again
+                }
+                seq = new;
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                apply(&app, &host_id, &change).await;
+            }
+            // The session ended, or this device isn't allowed: stop.
+            Ok(answer) if matches!(answer.status, 401 | 403 | 404 | 409) => break,
+            _ => tokio::time::sleep(Duration::from_secs(2)).await,
+        }
+    }
+    stop.store(true, Ordering::SeqCst);
+    #[cfg(windows)]
+    let _ = local.await;
+}
+
+/// What last crossed between the PC and here (a hash), either way. Something
+/// identical isn't passed on again: when both ends share one clipboard (the
+/// app connected to its own PC), a copy would otherwise bounce for ever.
+static LAST_CROSSED: Mutex<Option<u64>> = Mutex::new(None);
+
+fn hash_of(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
+/// Records `bytes` as crossing; false if they are what last crossed.
+fn crossing(bytes: &[u8]) -> bool {
+    let hash = hash_of(bytes);
+    let mut last = LAST_CROSSED.lock().unwrap();
+    if *last == Some(hash) {
+        return false;
+    }
+    *last = Some(hash);
+    true
+}
+
+/// Puts what was copied on the PC on this device's clipboard.
+async fn apply(app: &AppHandle, host_id: &str, change: &Value) {
+    let seq = change["seq"].as_u64().unwrap_or(0);
+    match change["kind"].as_str().unwrap_or("") {
+        "text" => {
+            let text = change["text"].as_str().unwrap_or("").to_string();
+            if crossing(text.as_bytes()) && set_local_text(app, &text).is_ok() {
+                let _ = app.emit("clip", json!({ "hostId": host_id, "kind": "text" }));
+            }
+        }
+        "image" => {
+            #[cfg(windows)]
+            {
+                let path = format!("/api/clipboard/image?seq={seq}");
+                if let Ok(answer) = call(host_id, "GET", &path, Vec::new(), None, Duration::from_secs(60)).await.and_then(Answer::ok) {
+                    let png = answer.body;
+                    if !crossing(&png) {
+                        return;
+                    }
+                    let done = tokio::task::spawn_blocking(move || {
+                        let result = crate::clipwin::write_image(&png);
+                        local_own();
+                        result
+                    })
+                    .await;
+                    if matches!(done, Ok(Ok(()))) {
+                        let _ = app.emit("clip", json!({ "hostId": host_id, "kind": "image" }));
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            let _ = app.emit("clip", json!({ "hostId": host_id, "kind": "image-skipped" }));
+        }
+        "files" => {
+            // The same files offered again (names and sizes): don't ask again.
+            if !crossing(change["files"].to_string().as_bytes()) {
+                return;
+            }
+            let _ = app.emit(
+                "pc-files",
+                json!({ "hostId": host_id, "seq": seq, "files": change["files"], "folders": change["folders"] }),
+            );
+        }
+        _ => {}
+    }
+}
+
+/// The local clipboard's sequence number after this app last set it, so that
+/// copy isn't sent back to the PC.
+#[cfg(windows)]
+static LOCAL_OWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[cfg(windows)]
+fn local_own() {
+    LOCAL_OWN.store(crate::clipwin::sequence(), Ordering::SeqCst);
+}
+
+fn set_local_text(_app: &AppHandle, text: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let result = crate::clipwin::write_text(text).map_err(|e| e.to_string());
+        local_own();
+        result
+    }
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        _app.clipboard().write_text(text.to_string()).map_err(|e| e.to_string())
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
+    {
+        let _ = text;
+        Err("no clipboard here".into())
+    }
+}
+
+/// Windows: sends what is copied here to the PC, as it is copied.
+#[cfg(windows)]
+async fn send_local_copies(app: AppHandle, host_id: String, stop: Arc<AtomicBool>) {
+    use crate::clipwin::{self, Content};
+    let mut last = clipwin::sequence();
+    while !stop.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let now = clipwin::sequence();
+        if now == last {
+            continue;
+        }
+        last = now;
+        if now == LOCAL_OWN.load(Ordering::SeqCst) {
+            continue; // the PC's own copy, put here by `apply`
+        }
+        // Let the program copying finish before reading.
+        let Ok((settled, Ok(content))) = tokio::task::spawn_blocking(|| (clipwin::settled(), clipwin::read())).await else { continue };
+        last = settled;
+        if settled == LOCAL_OWN.load(Ordering::SeqCst) {
+            continue;
+        }
+        let sent = match content {
+            Content::Text(text) if text.chars().count() <= clipwin::MAX_TEXT => {
+                if !crossing(text.as_bytes()) {
+                    continue;
+                }
+                call_json(&host_id, "POST", "/api/clipboard", json!({ "text": text })).await.map(|_| "text")
+            }
+            Content::Image(png) if crossing(&png) => call(&host_id, "POST", "/api/clipboard/image", png, Some("image/png"), Duration::from_secs(60))
+                .await
+                .and_then(Answer::ok)
+                .map(|_| "image"),
+            _ => continue, // files are sent by dragging them onto the window
+        };
+        match sent {
+            Ok(kind) => {
+                let _ = app.emit("clip", json!({ "hostId": host_id, "kind": "sent", "what": kind }));
+            }
+            // A view-only device can't change the PC's clipboard: stop trying.
+            Err(e) if e.starts_with("403") => break,
+            Err(e) => {
+                let _ = app.emit("clip", json!({ "hostId": host_id, "kind": "error", "why": e }));
+            }
+        }
+    }
+}
+
+/// Sends this device's clipboard text to the PC (the phone's "Paste to PC").
+#[tauri::command]
+pub async fn clip_send(app: AppHandle, host_id: String) -> Result<Value, String> {
+    let text = read_local_text(&app)?;
+    if text.is_empty() {
+        return Err(fail(0, "there is no copied text on this device"));
+    }
+    call_json(&host_id, "POST", "/api/clipboard", json!({ "text": text })).await?;
+    Ok(json!({ "chars": text.chars().count() }))
+}
+
+fn read_local_text(_app: &AppHandle) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        match crate::clipwin::read() {
+            Ok(crate::clipwin::Content::Text(text)) => Ok(text),
+            Ok(_) => Ok(String::new()),
+            Err(e) => Err(fail(0, e)),
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        Ok(_app.clipboard().read_text().unwrap_or_default())
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
+    Err(fail(0, "no clipboard here"))
+}
+
+// ── Files ────────────────────────────────────────────────────────────────────
+
+fn progress(app: &AppHandle, host_id: &str, direction: &str, name: &str, done: u64, size: u64, index: usize, count: usize) {
+    let _ = app.emit(
+        "transfer",
+        json!({ "hostId": host_id, "dir": direction, "name": name, "done": done, "size": size, "index": index, "count": count }),
+    );
+}
+
+/// A file to send: its name, size and an open handle.
+struct Outgoing {
+    name: String,
+    size: u64,
+    file: std::fs::File,
+}
+
+/// Opens a picked or dropped file (a path, or on Android a content:// address).
+fn open_outgoing(_app: &AppHandle, path: tauri_plugin_fs::FilePath) -> Result<Option<Outgoing>, String> {
+    match path {
+        tauri_plugin_fs::FilePath::Path(p) => {
+            let meta = std::fs::metadata(&p).map_err(|e| fail(0, format!("{}: {e}", p.display())))?;
+            if !meta.is_file() {
+                return Ok(None); // a folder
+            }
+            let file = std::fs::File::open(&p).map_err(|e| fail(0, format!("{}: {e}", p.display())))?;
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+            Ok(Some(Outgoing { name, size: meta.len(), file }))
+        }
+        #[cfg(target_os = "android")]
+        tauri_plugin_fs::FilePath::Url(url) => {
+            use tauri_plugin_fs::FsExt;
+            let name = crate::keystore::file_name(url.as_str()).unwrap_or_else(|_| "file".into());
+            let mut options = tauri_plugin_fs::OpenOptions::new();
+            options.read(true);
+            let file = _app.fs().open(tauri_plugin_fs::FilePath::Url(url), options).map_err(|e| fail(0, format!("{name}: {e}")))?;
+            let size = file.metadata().map(|m| m.len()).map_err(|e| fail(0, format!("{name}: {e}")))?;
+            Ok(Some(Outgoing { name, size, file }))
+        }
+        #[cfg(not(target_os = "android"))]
+        tauri_plugin_fs::FilePath::Url(url) => Err(fail(0, format!("can't open {url}"))),
+    }
+}
+
+/// Sends files to the PC's Downloads folder: the dropped `paths`, or if none,
+/// the ones picked in the file picker.
+#[tauri::command]
+pub async fn send_files(app: AppHandle, host_id: String, paths: Option<Vec<String>>) -> Result<Value, String> {
+    let chosen: Vec<tauri_plugin_fs::FilePath> = match paths {
+        Some(paths) => paths.into_iter().map(|p| tauri_plugin_fs::FilePath::Path(p.into())).collect(),
+        None => {
+            use tauri_plugin_dialog::DialogExt;
+            let dialog = app.dialog().clone();
+            let picked = tokio::task::spawn_blocking(move || dialog.file().set_title("Send files to the PC").blocking_pick_files())
+                .await
+                .map_err(|e| fail(0, e))?;
+            match picked {
+                Some(list) => list,
+                None => return Ok(json!({ "cancelled": true })),
+            }
+        }
+    };
+    let mut outgoing = Vec::new();
+    let mut folders = 0;
+    for path in chosen {
+        match open_outgoing(&app, path)? {
+            Some(file) => outgoing.push(file),
+            None => folders += 1,
+        }
+    }
+    if outgoing.is_empty() {
+        return Err(fail(0, if folders > 0 { "folders can't be sent yet; choose the files inside" } else { "no files to send" }));
+    }
+    let count = outgoing.len();
+    let mut ids: Vec<String> = Vec::new();
+    let result = async {
+        for (index, out) in outgoing.iter_mut().enumerate() {
+            let started = call_json(&host_id, "POST", "/api/files/start", json!({ "name": out.name, "size": out.size })).await?;
+            let id = started["id"].as_str().unwrap_or_default().to_string();
+            ids.push(id.clone());
+            let mut sent = 0u64;
+            progress(&app, &host_id, "up", &out.name, 0, out.size, index, count);
+            while sent < out.size {
+                let mut piece = Vec::with_capacity(CHUNK);
+                (&mut out.file).take(CHUNK as u64).read_to_end(&mut piece).map_err(|e| fail(0, format!("{}: {e}", out.name)))?;
+                if piece.is_empty() {
+                    return Err(fail(0, format!("{} got shorter while it was being sent", out.name)));
+                }
+                let path = format!("/api/files/chunk?id={id}&offset={sent}");
+                let length = piece.len() as u64;
+                call(&host_id, "POST", &path, piece, Some("application/octet-stream"), Duration::from_secs(120)).await?.ok()?;
+                sent += length;
+                progress(&app, &host_id, "up", &out.name, sent, out.size, index, count);
+            }
+        }
+        call_json(&host_id, "POST", "/api/files/finish", json!({ "ids": ids })).await
+    }
+    .await;
+    match result {
+        Ok(mut saved) => {
+            saved["folders"] = json!(folders);
+            let _ = app.emit("transfer", json!({ "hostId": host_id, "dir": "up", "finished": true, "result": saved }));
+            Ok(saved)
+        }
+        Err(e) => {
+            let _ = call_json(&host_id, "POST", "/api/files/cancel", json!({ "ids": ids })).await;
+            let _ = app.emit("transfer", json!({ "hostId": host_id, "dir": "up", "failed": e }));
+            Err(e)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Offered {
+    name: String,
+    size: u64,
+}
+
+/// A name that is safe to save under.
+fn safe_name(given: &str) -> String {
+    let base = given.rsplit(['/', '\\']).next().unwrap_or("");
+    let name: String = base.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
+    let name = name.trim().trim_end_matches(['.', ' ']).to_string();
+    if name.is_empty() { "file".into() } else { name }
+}
+
+/// Fetches the files copied on the PC. Windows: into Downloads, then onto the
+/// clipboard here so they can be pasted into any folder. Android: each one
+/// where the person chooses to save it.
+#[tauri::command]
+pub async fn get_files(app: AppHandle, host_id: String, seq: u64, files: Vec<Offered>) -> Result<Value, String> {
+    let count = files.len();
+    let mut saved: Vec<String> = Vec::new();
+    #[cfg(desktop)]
+    let folder = {
+        use tauri::Manager;
+        app.path().download_dir().map_err(|e| fail(0, format!("could not find Downloads: {e}")))?
+    };
+    for (index, offered) in files.iter().enumerate() {
+        let name = safe_name(&offered.name);
+        #[cfg(desktop)]
+        let (mut target, final_path, part) = {
+            let final_path = unused_path(&folder, &name);
+            let part = final_path.with_file_name(format!(".{name}.owndesk-part"));
+            let file = std::fs::File::create(&part).map_err(|e| fail(0, format!("{}: {e}", part.display())))?;
+            (file, final_path, part)
+        };
+        #[cfg(mobile)]
+        let mut target = {
+            use tauri_plugin_dialog::DialogExt;
+            use tauri_plugin_fs::FsExt;
+            let dialog = app.dialog().clone();
+            let suggested = name.clone();
+            let chosen = tokio::task::spawn_blocking(move || dialog.file().set_file_name(suggested).blocking_save_file())
+                .await
+                .map_err(|e| fail(0, e))?;
+            let Some(chosen) = chosen else { continue }; // skipped this one
+            let mut options = tauri_plugin_fs::OpenOptions::new();
+            options.read(false).write(true).truncate(true).create(true);
+            app.fs().open(chosen, options).map_err(|e| fail(0, format!("{name}: {e}")))?
+        };
+        let mut got = 0u64;
+        progress(&app, &host_id, "down", &name, 0, offered.size, index, count);
+        let fetched = async {
+            while got < offered.size {
+                let path = format!("/api/clipboard/file?seq={seq}&i={index}&offset={got}");
+                let piece = call(&host_id, "GET", &path, Vec::new(), None, Duration::from_secs(120)).await?.ok()?.body;
+                if piece.is_empty() {
+                    return Err(fail(0, format!("{name} got shorter on the PC while it was being copied")));
+                }
+                target.write_all(&piece).map_err(|e| fail(0, format!("{name}: {e}")))?;
+                got += piece.len() as u64;
+                progress(&app, &host_id, "down", &name, got, offered.size, index, count);
+            }
+            target.flush().map_err(|e| fail(0, format!("{name}: {e}")))
+        }
+        .await;
+        drop(target);
+        #[cfg(desktop)]
+        {
+            if let Err(e) = fetched {
+                let _ = std::fs::remove_file(&part);
+                let _ = app.emit("transfer", json!({ "hostId": host_id, "dir": "down", "failed": e }));
+                return Err(e);
+            }
+            std::fs::rename(&part, &final_path).map_err(|e| fail(0, format!("{name}: {e}")))?;
+            saved.push(final_path.display().to_string());
+        }
+        #[cfg(mobile)]
+        {
+            if let Err(e) = fetched {
+                let _ = app.emit("transfer", json!({ "hostId": host_id, "dir": "down", "failed": e }));
+                return Err(e);
+            }
+            saved.push(name.clone());
+        }
+    }
+    #[cfg(windows)]
+    {
+        let paths: Vec<std::path::PathBuf> = saved.iter().map(std::path::PathBuf::from).collect();
+        if !paths.is_empty() && crate::clipwin::write_files(&paths).is_ok() {
+            local_own();
+        }
+    }
+    #[cfg(desktop)]
+    let folder = folder.display().to_string();
+    #[cfg(mobile)]
+    let folder = String::new();
+    let result = json!({ "saved": saved, "folder": folder });
+    let _ = app.emit("transfer", json!({ "hostId": host_id, "dir": "down", "finished": true, "result": result }));
+    Ok(result)
+}
+
+/// `folder\name`, or `folder\name (2).ext` and so on if that is taken.
+#[cfg(desktop)]
+fn unused_path(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let first = folder.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = match name.rfind('.') {
+        Some(at) if at > 0 => (&name[..at], &name[at..]),
+        _ => (name, ""),
+    };
+    (2..).map(|n| folder.join(format!("{stem} ({n}){ext}"))).find(|p| !p.exists()).unwrap()
+}
+
+/// Opens Explorer with a saved file selected.
+#[cfg(windows)]
+#[tauri::command]
+pub fn show_in_folder(path: String) -> Result<(), String> {
+    let path = std::path::PathBuf::from(path);
+    if !path.exists() {
+        return Err(fail(0, "that file is no longer there"));
+    }
+    std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn().map_err(|e| fail(0, e))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_made_safe() {
+        assert_eq!(safe_name("..\\..\\evil.exe"), "evil.exe");
+        assert_eq!(safe_name("a/b:c?.txt"), "b_c_.txt");
+        assert_eq!(safe_name(" . "), "file");
+    }
+}

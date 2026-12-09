@@ -1,0 +1,9 @@
+OwnDesk
+Copyright 2026 OwnDesk contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+OwnDesk builds on many open-source libraries, each under its own licence;
+see Cargo.lock and client/src-tauri/Cargo.lock for the full list. The host
+includes libopus (BSD licence, Xiph.Org Foundation and others) and OpenH264
+(BSD licence, Cisco Systems), both built from source.
