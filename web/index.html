@@ -774,9 +774,23 @@ async function connect(w) {
       video.srcObject = e.streams[0] || new MediaStream([e.track]);
       video.play().catch(() => {});
     };
+    // 'disconnected' is a pause, not the end: across the internet (a phone
+    // changing cell, a relay hiccup) it usually carries on within seconds.
+    let paused = null;
     pc.onconnectionstatechange = () => {
       if (pc !== me) return;
-      if (['failed', 'closed', 'disconnected'].includes(me.connectionState)) leave('The connection to the host ended.');
+      const state = me.connectionState;
+      if (state === 'connected') {
+        if (paused) { clearTimeout(paused); paused = null; hideXfer(); }
+      } else if (state === 'disconnected') {
+        if (!paused) {
+          showXfer('The connection paused. Waiting for it to carry on…', [], null, 20000);
+          paused = setTimeout(() => { if (pc === me && me.connectionState !== 'connected') leave('The connection to the host was lost.'); }, 20000);
+        }
+      } else if (state === 'failed' || state === 'closed') {
+        clearTimeout(paused);
+        leave('The connection to the host ended.');
+      }
     };
 
     await pc.setLocalDescription(await pc.createOffer());

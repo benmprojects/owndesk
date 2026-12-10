@@ -264,6 +264,26 @@ struct Handler {
     channel: Arc<Mutex<Option<Arc<dyn DataChannel>>>>,
     /// The viewer turned sound on or off.
     sound: mpsc::Sender<bool>,
+    /// Counts connection-state changes, so a pause that has since ended is
+    /// not acted on.
+    changes: Arc<std::sync::atomic::AtomicU64>,
+    /// Whose session this is, when it crosses networks (for the log).
+    away: Option<String>,
+    started: Instant,
+}
+
+/// How long a paused connection may take to carry on before the session ends.
+/// Across the internet a pause of a few seconds is ordinary: a phone moving
+/// between cells, a relay hiccup, the two ends settling on a better path.
+const PAUSE_ALLOWED: Duration = Duration::from_secs(20);
+
+impl Handler {
+    fn note(&self, what: &str) {
+        if let Some(name) = &self.away {
+            let at = self.started.elapsed().as_secs_f32();
+            crate::audit::record(crate::audit::Event::Link, &format!("video path for \"{name}\": {what} {at:.0} s in"));
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -276,13 +296,27 @@ impl PeerConnectionEventHandler for Handler {
 
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
         println!("viewer connection: {state}");
+        let change = self.changes.fetch_add(1, Ordering::SeqCst) + 1;
         match state {
             RTCPeerConnectionState::Connected => {
-                let _ = self.connected.try_send(());
+                if self.connected.try_send(()).is_err() {
+                    // Not the first time: it had paused and has carried on.
+                    self.note("carried on");
+                }
             }
-            RTCPeerConnectionState::Failed
-            | RTCPeerConnectionState::Disconnected
-            | RTCPeerConnectionState::Closed => {
+            RTCPeerConnectionState::Disconnected => {
+                // Paused, not over. End only if it stays that way.
+                self.note("paused");
+                let (changes, done) = (Arc::clone(&self.changes), self.done.clone());
+                runtime().spawn(Box::pin(async move {
+                    tokio::time::sleep(PAUSE_ALLOWED).await;
+                    if changes.load(Ordering::SeqCst) == change {
+                        let _ = done.try_send("The connection to the host was lost.");
+                    }
+                }));
+            }
+            RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => {
+                self.note(if state == RTCPeerConnectionState::Failed { "failed" } else { "closed" });
                 let _ = self.done.try_send("The connection to the host ended.");
             }
             _ => {}
@@ -389,6 +423,32 @@ async fn start_sound(source: Source, device: &str) -> Result<(audio::Capture, mp
 /// `ice` is empty for a viewer on the local network or Tailscale. For one that
 /// came through the rendezvous server it holds the STUN and TURN servers that
 /// find a path across the internet.
+/// Counts an SDP's ICE candidates by kind, for the log: "relay udp v4 ×2,
+/// srflx udp v4 ×1". Addresses are left out.
+fn candidate_kinds(sdp: &str) -> String {
+    let mut kinds: Vec<(String, usize)> = Vec::new();
+    for line in sdp.lines().filter(|line| line.starts_with("a=candidate:")) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let (Some(transport), Some(address), Some(kind)) = (fields.get(2), fields.get(4), fields.get(7)) else { continue };
+        let family = if address.ends_with(".local") {
+            "hidden"
+        } else if address.contains(':') {
+            "v6"
+        } else {
+            "v4"
+        };
+        let label = format!("{kind} {} {family}", transport.to_ascii_lowercase());
+        match kinds.iter_mut().find(|(known, _)| *known == label) {
+            Some((_, count)) => *count += 1,
+            None => kinds.push((label, 1)),
+        }
+    }
+    if kinds.is_empty() {
+        return "no addresses at all".into();
+    }
+    kinds.iter().map(|(label, count)| format!("{label} ×{count}")).collect::<Vec<_>>().join(", ")
+}
+
 pub async fn create(
     source: Source,
     offer: RTCSessionDescription,
@@ -440,6 +500,11 @@ pub async fn create(
     // Last in the chain, so the built-in interceptors see all RTCP first.
     let registry = registry.with(Slot::from(14_000), KeyframeRequestForwarder::default());
 
+    // A session through the rendezvous server crosses networks. Its video
+    // path is the part most likely to fail, so what each side offered for it
+    // is written to the log.
+    let away = !ice.is_empty();
+    let offered = if away { candidate_kinds(&offer.sdp) } else { String::new() };
     let servers: Vec<RTCIceServer> = ice
         .into_iter()
         .map(|s| RTCIceServer { urls: s.urls, username: s.username, credential: s.credential, ..Default::default() })
@@ -467,6 +532,9 @@ pub async fn create(
         done: done_tx.clone(),
         channel: Arc::clone(&channel),
         sound: sound_tx,
+        changes: Default::default(),
+        away: away.then(|| owner.name.clone()),
+        started: Instant::now(),
     });
 
     let peer = PeerConnectionBuilder::new()
@@ -531,6 +599,14 @@ pub async fn create(
         .await
         .ok_or_else(|| anyhow!("no local description was generated"))?;
 
+    if away {
+        crate::audit::record(
+            crate::audit::Event::Link,
+            &format!("video path for \"{}\": the device offered {offered}; this PC offered {}", owner.name, candidate_kinds(&local.sdp)),
+        );
+    }
+    let asked = Instant::now();
+
     // Another device's sessions end; so does this device's earlier session of
     // the same window or screen (it was opened again).
     let source_key = source.key();
@@ -556,8 +632,20 @@ pub async fn create(
                     return Ok(());
                 }
                 _ = tokio::time::sleep(Duration::from_secs(30)) => {
+                    if away {
+                        crate::audit::record(
+                            crate::audit::Event::Link,
+                            &format!("video path for \"{}\": no connection was made within 30 seconds", owner.name),
+                        );
+                    }
                     return Err(anyhow!("viewer did not connect within 30 seconds"));
                 }
+            }
+            if away {
+                crate::audit::record(
+                    crate::audit::Event::Link,
+                    &format!("video path for \"{}\": connected after {:.1} s", owner.name, asked.elapsed().as_secs_f32()),
+                );
             }
             if owner.audit {
                 crate::audit::record(crate::audit::Event::SessionStarted, &format!("\"{}\" ({}) is {} {}", owner.name, owner.device_id, if owner.control { "controlling" } else { "viewing" }, source.describe()));
@@ -720,7 +808,10 @@ pub async fn create(
             println!("session ended");
         }
         if owner.audit {
-            crate::audit::record(crate::audit::Event::SessionEnded, &format!("\"{}\" ({}) {}", owner.name, owner.device_id, source.describe()));
+            crate::audit::record(
+                crate::audit::Event::SessionEnded,
+                &format!("\"{}\" ({}) {}: {}", owner.name, owner.device_id, source.describe(), why.trim_end_matches('.')),
+            );
         }
         ACTIVE.lock().unwrap().retain(|a| !a.done.same_channel(&mine));
         // Stop the input thread once it has applied what is queued.

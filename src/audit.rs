@@ -35,6 +35,8 @@ pub enum Event {
     Refused,
     FileReceived,
     FileSent,
+    /// How the video path of a session through the rendezvous server was set up.
+    Link,
 }
 
 impl Event {
@@ -55,6 +57,7 @@ impl Event {
             Event::Refused => 150,
             Event::FileReceived => 160,
             Event::FileSent => 161,
+            Event::Link => 170,
         }
     }
 

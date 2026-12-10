@@ -158,7 +158,14 @@ struct Handler {
     connected: mpsc::Sender<()>,
     done: Done,
     channel: Arc<Mutex<Option<Arc<dyn DataChannel>>>>,
+    /// Counts connection-state changes, so a pause that has since ended is
+    /// not acted on.
+    changes: Arc<std::sync::atomic::AtomicU64>,
 }
+
+/// How long a paused connection may take to carry on before the session ends.
+/// Across the internet a pause of a few seconds is ordinary.
+const PAUSE_ALLOWED: Duration = Duration::from_secs(20);
 
 /// Viewer messages the phone acts on (when the device may control it).
 const CONTROL: &[&str] = &["md", "mm", "mu", "wh", "kd", "ku", "tx", "nav", "pin"];
@@ -172,11 +179,23 @@ impl PeerConnectionEventHandler for Handler {
     }
 
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let change = self.changes.fetch_add(1, SeqCst) + 1;
         match state {
             RTCPeerConnectionState::Connected => {
                 let _ = self.connected.try_send(());
             }
-            RTCPeerConnectionState::Failed | RTCPeerConnectionState::Disconnected | RTCPeerConnectionState::Closed => {
+            RTCPeerConnectionState::Disconnected => {
+                // Paused, not over. End only if it stays that way.
+                let (changes, done) = (Arc::clone(&self.changes), self.done.clone());
+                runtime().spawn(Box::pin(async move {
+                    tokio::time::sleep(PAUSE_ALLOWED).await;
+                    if changes.load(SeqCst) == change {
+                        let _ = done.try_send("The connection to the phone was lost.");
+                    }
+                }));
+            }
+            RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => {
                 let _ = self.done.try_send("The connection to the phone ended.");
             }
             _ => {}
@@ -303,6 +322,7 @@ pub async fn create(
         connected: connected_tx,
         done: done_tx.clone(),
         channel: Arc::clone(&channel),
+        changes: Default::default(),
     });
 
     let peer = PeerConnectionBuilder::new()
