@@ -189,6 +189,14 @@ paired from another network.
   whether a session ended up direct or relayed.
 - **The server key** is stored with the host's entry in `hosts.json`, sealed
   like the device key. It is never shown in the app.
+- **A host the app has not been told about.** A host tells a device its
+  server only during a direct connection. If a host turned its server on
+  while the device was away, the app asks the servers it knows from its
+  *other* hosts whether that host is connected there (your own devices
+  usually share one server) and uses the one that says yes. Nothing is
+  trusted because of that answer: the connection is still pinned to the
+  certificate the device paired with. Those servers do learn that this
+  device asked about that host.
 - **A phone as a host** is set up on the This phone page, under **Away from
   home**: one tap to use the same server as a PC it is paired with, or the
   address and key typed in.

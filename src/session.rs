@@ -294,6 +294,19 @@ impl PeerConnectionEventHandler for Handler {
         }
     }
 
+    /// A relay address is the one that always works. Once there is one, the
+    /// quicker kinds have arrived too, so the answer need not wait for every
+    /// remaining address on every network adapter.
+    async fn on_ice_candidate(&self, event: webrtc::peer_connection::RTCPeerConnectionIceEvent) {
+        if format!("{:?}", event.candidate.typ) == "Relay" {
+            let gathered = self.gathered.clone();
+            runtime().spawn(Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let _ = gathered.try_send(());
+            }));
+        }
+    }
+
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
         println!("viewer connection: {state}");
         let change = self.changes.fetch_add(1, Ordering::SeqCst) + 1;

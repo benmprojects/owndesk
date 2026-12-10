@@ -67,7 +67,8 @@ fn err0(e: anyhow::Error) -> String {
 fn addresses(host: &Host) -> Vec<String> {
     let mut list: Vec<String> = host.last_address.iter().filter(|a| a.as_str() != net::RENDEZVOUS).cloned().collect();
     list.extend(host.addresses.iter().filter(|a| Some(*a) != host.last_address.as_ref()).cloned());
-    if host.rendezvous.is_some() {
+    // Its own server, or one it was found on (see `server_online`).
+    if net::server_for(&host.id).is_some() {
         list.push(net::RENDEZVOUS.to_string());
     }
     list
@@ -115,6 +116,10 @@ async fn best_address(host: &Host) -> Result<String, String> {
 /// One GET to a host's rendezvous server (an ordinary HTTPS site).
 fn server_get(fingerprint: &str, path: &str) -> anyhow::Result<Value> {
     let (url, key) = net::server_for(fingerprint).ok_or_else(|| anyhow::anyhow!("no rendezvous server is known for it"))?;
+    server_get_at(&url, &key, path)
+}
+
+fn server_get_at(url: &str, key: &str, path: &str) -> anyhow::Result<Value> {
     let reply = ureq::get(&format!("{url}{path}"))
         .set("authorization", &format!("Bearer {key}"))
         .timeout(Duration::from_secs(6))
@@ -127,8 +132,30 @@ fn server_get(fingerprint: &str, path: &str) -> anyhow::Result<Value> {
     Ok(serde_json::from_str(&reply.into_string()?)?)
 }
 
-/// Whether a host is connected to its rendezvous server. Asked at most once a
-/// minute per host: the machine list refreshes far more often than that.
+/// The rendezvous servers this device knows from the hosts it is paired with
+/// (address and key), each once.
+fn known_servers() -> Vec<(String, String)> {
+    let mut servers: Vec<(String, String)> = Vec::new();
+    for saved in store::load_hosts().into_iter().filter_map(|h| h.rendezvous) {
+        if servers.iter().all(|(url, _)| *url != saved.url) {
+            if let Ok(key) = saved.key() {
+                servers.push((saved.url, key));
+            }
+        }
+    }
+    servers
+}
+
+/// Whether a host is connected to a rendezvous server this device can use.
+/// Asked at most once a minute per host: the machine list refreshes far more
+/// often than that.
+///
+/// A host normally tells its paired devices which server it uses, but only
+/// when they connect to it directly. If this device has not been told (the
+/// host turned its server on while one of them was away), the servers known
+/// from the other hosts are asked: someone's devices usually share one. A
+/// host found that way is reached like any other, with the certificate it
+/// was paired with still the only one accepted.
 async fn server_online(fingerprint: &str) -> bool {
     static SEEN: Mutex<Option<HashMap<String, (std::time::Instant, bool)>>> = Mutex::new(None);
     if let Some((when, online)) = SEEN.lock().unwrap().as_ref().and_then(|m| m.get(fingerprint)).copied() {
@@ -137,11 +164,24 @@ async fn server_online(fingerprint: &str) -> bool {
         }
     }
     let id = fingerprint.to_string();
-    let online = tauri::async_runtime::spawn_blocking(move || server_get(&id, &format!("/v1/status/{id}")))
-        .await
-        .ok()
-        .and_then(|reply| reply.ok())
-        .is_some_and(|reply| reply["online"] == true);
+    let online = tauri::async_runtime::spawn_blocking(move || {
+        let (own, servers) = match net::server_for(&id) {
+            Some(server) => (true, vec![server]),
+            None => (false, known_servers()),
+        };
+        for (url, key) in servers {
+            let there = server_get_at(&url, &key, &format!("/v1/status/{id}")).is_ok_and(|reply| reply["online"] == true);
+            if there {
+                if !own {
+                    net::remember_server(&id, &url, &key);
+                }
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
     SEEN.lock().unwrap().get_or_insert_with(HashMap::new).insert(fingerprint.to_string(), (std::time::Instant::now(), online));
     online
 }
@@ -207,7 +247,7 @@ async fn probe(host_id: String) -> Result<Value, String> {
             return Ok(json!({ "online": true, "address": address, "os": os }));
         }
     }
-    if host.rendezvous.is_some() && server_online(&host.id).await {
+    if server_online(&host.id).await {
         let os = host.os.unwrap_or_else(|| "windows".into());
         return Ok(json!({ "online": true, "address": net::RENDEZVOUS, "os": os, "away": true }));
     }
@@ -291,6 +331,11 @@ async fn sign_in_to(host: &Host) -> Result<Value, String> {
     let identity = Identity::load().map_err(err0)?;
     // Why each address failed, if none works.
     let mut errors: Vec<String> = Vec::new();
+    // If the host has not told this device about a server, see whether one
+    // this device already knows has it (see `server_online`).
+    if net::server_for(&host.id).is_none() {
+        server_online(&host.id).await;
+    }
     // Start with the address that answers now; with several addresses and the
     // host away, trying them one after another would take a long time.
     let mut order = addresses(host);

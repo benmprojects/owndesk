@@ -793,19 +793,27 @@ async function connect(w) {
       }
     };
 
-    await pc.setLocalDescription(await pc.createOffer());
+    await me.setLocalDescription(await me.createOffer());
     await new Promise(done => {
-      if (pc.iceGatheringState === 'complete') return done();
-      pc.addEventListener('icegatheringstatechange', () => pc.iceGatheringState === 'complete' && done());
+      if (me.iceGatheringState === 'complete') return done();
+      me.addEventListener('icegatheringstatechange', () => me.iceGatheringState === 'complete' && done());
+      // A relay address is the one that always works. Once there is one, the
+      // quicker kinds have arrived too, so a moment more is enough.
+      me.addEventListener('icecandidate', e => { if (e.candidate?.type === 'relay') setTimeout(done, 400); });
       setTimeout(done, 3000);
     });
+    // Through a rendezvous server this takes seconds, long enough for the
+    // screen to be opened again. Whichever attempt is the latest carries on;
+    // an older one must stop here rather than answer for the newer one.
+    if (pc !== me) { me.close(); return; }
 
     const answer = await api('/api/session', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: w.id, kind: w.kind, offer: pc.localDescription }),
+      body: JSON.stringify({ id: w.id, kind: w.kind, offer: me.localDescription }),
     });
-    await pc.setRemoteDescription(answer);
+    if (pc !== me) { me.close(); return; }
+    await me.setRemoteDescription(answer);
 
     $('title').textContent = w.title;
     current = w;
