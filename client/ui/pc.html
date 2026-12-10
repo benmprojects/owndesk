@@ -47,8 +47,8 @@
       Paired devices with unattended access can see the lock screen and sign in by typing their own password there.
     </div>
     <div class="note" id="adopt" hidden>
-      This PC's host was installed separately, so the app doesn't update it.
-      <div class="row"><button id="adoptbtn">Let the app keep it up to date</button></div>
+      <span id="adopttext"></span>
+      <div class="row"><button id="adoptbtn"></button></div>
     </div>
   </section>
 
@@ -156,7 +156,13 @@ function show(s) {
   $('toggle').className = on ? '' : 'primary';
   $('facts').hidden = !(on && host);
   $('whenon').hidden = !(on && host);
-  $('adopt').hidden = !(on && host && !host.managed && s.included);
+  // A host installed by hand: an older one publishes no status at all, so
+  // nothing about it can be shown until the app's copy replaces it.
+  $('adopt').hidden = !(s.included && on && (!host || !host.managed));
+  $('adopttext').textContent = host
+    ? 'This PC’s host was installed separately, so the app doesn’t update it.'
+    : 'This PC’s host is an older version that was installed separately, so this page can’t show or change it yet. Paired devices are kept.';
+  $('adoptbtn').textContent = host ? 'Let the app keep it up to date' : 'Update it and let the app keep it up to date';
   if (!s.included && s.service === 'absent') say('This copy of OwnDesk doesn’t include the host. Install OwnDesk from the installer to use this page.', '');
   if (!(on && host)) return;
   $('addr').textContent = host.addresses.length ? host.addresses.map(a => `${a}:${host.port}`).join(', ') : 'No network address right now';
