@@ -289,7 +289,8 @@ async fn pair(link: String, device_name: String) -> Result<HostView, String> {
 /// host asks the person at the PC first, this waits for their answer.
 async fn sign_in_to(host: &Host) -> Result<Value, String> {
     let identity = Identity::load().map_err(err0)?;
-    let mut last_error = fail(0, format!("{} is not reachable", host.name));
+    // Why each address failed, if none works.
+    let mut errors: Vec<String> = Vec::new();
     // Start with the address that answers now; with several addresses and the
     // host away, trying them one after another would take a long time.
     let mut order = addresses(host);
@@ -303,7 +304,7 @@ async fn sign_in_to(host: &Host) -> Result<Value, String> {
             Ok(reply) if reply.status == 200 => reply.json().map_err(err0)?,
             Ok(reply) => return Err(fail(reply.status, reply.text())),
             Err(e) => {
-                last_error = fail(0, format!("{address}: {e:#}"));
+                errors.push(format!("{address}: {e:#}").replace("unexpected error: ", ""));
                 continue;
             }
         };
@@ -336,7 +337,7 @@ async fn sign_in_to(host: &Host) -> Result<Value, String> {
         });
         return Ok(json!({ "name": data["name"], "perms": data["perms"], "host": host.name, "away": away }));
     }
-    Err(last_error)
+    Err(fail(0, if errors.is_empty() { format!("{} is not reachable", host.name) } else { errors.join("; ") }))
 }
 
 #[tauri::command]

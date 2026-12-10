@@ -230,7 +230,11 @@ pub async fn request_raw(
         anyhow::Ok((raw, ended))
     };
     let (raw, ended) = tokio::time::timeout(limit, exchange).await.map_err(|_| anyhow!("the PC took too long to answer"))??;
-    let (status, body) = parse_response(&raw)?;
+    // If the connection broke, say how: "no reply" alone hides the cause.
+    let (status, body) = parse_response(&raw).map_err(|e| match &ended {
+        Some(why) => anyhow!("{e} ({why}, after {} bytes)", raw.len()),
+        None => e,
+    })?;
     if let Some(expected) = content_length(&raw) {
         if body.len() < expected {
             let why = ended.map(|e| format!(" ({e})")).unwrap_or_default();

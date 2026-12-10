@@ -23,6 +23,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::future::Future;
 use std::task::{Context, Poll, ready};
 use std::time::{Duration, Instant};
 
@@ -412,11 +413,17 @@ pub struct WsIo {
     /// What is left of the message being read.
     rest: bytes::Bytes,
     ended: bool,
+    /// Set once our Close has been sent: how long to wait for the other
+    /// side's (see `poll_shutdown`).
+    closing: Option<Pin<Box<tokio::time::Sleep>>>,
 }
+
+/// How long to wait for the server to acknowledge a close.
+const CLOSE_WAIT: Duration = Duration::from_secs(3);
 
 impl WsIo {
     pub fn new(socket: Socket) -> WsIo {
-        WsIo { socket, rest: bytes::Bytes::new(), ended: false }
+        WsIo { socket, rest: bytes::Bytes::new(), ended: false, closing: None }
     }
 }
 
@@ -467,8 +474,33 @@ impl AsyncWrite for WsIo {
         Pin::new(&mut self.socket).poll_flush(cx).map_err(io_error)
     }
 
+    /// Closes the WebSocket properly: sends Close, then waits (briefly) for
+    /// the server's Close in return. Dropping the connection straight after
+    /// the last write instead lets the close overtake that write on the way
+    /// through the server, and the other end then sees the tunnel end with
+    /// the reply missing.
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.socket).poll_close(cx).map_err(io_error)
+        if self.closing.is_none() {
+            match ready!(Pin::new(&mut self.socket).poll_close(cx)) {
+                Ok(()) | Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {}
+                Err(e) => return Poll::Ready(Err(io_error(e))),
+            }
+            self.closing = Some(Box::pin(tokio::time::sleep(CLOSE_WAIT)));
+        }
+        loop {
+            if self.ended {
+                return Poll::Ready(Ok(()));
+            }
+            match Pin::new(&mut self.socket).poll_next(cx) {
+                // Anything that still arrives is not wanted any more.
+                Poll::Ready(Some(Ok(Message::Close(_)))) | Poll::Ready(None) | Poll::Ready(Some(Err(_))) => self.ended = true,
+                Poll::Ready(Some(Ok(_))) => {}
+                Poll::Pending => {
+                    let waited = self.closing.as_mut().is_some_and(|wait| wait.as_mut().poll(cx).is_ready());
+                    return if waited { Poll::Ready(Ok(())) } else { Poll::Pending };
+                }
+            }
+        }
     }
 }
 
