@@ -2,6 +2,7 @@
 //! mouse/keyboard input back. See README.md.
 
 mod admin;
+mod appctl;
 mod appwin;
 mod audio;
 mod audit;
@@ -784,6 +785,8 @@ fn main() -> anyhow::Result<()> {
             return service::run();
         }
         Some("pair" | "devices" | "revoke" | "set" | "rendezvous") => return admin::run(&args),
+        // Run by the OwnDesk app, with administrator approval ("This PC").
+        Some("app-do") => return appctl::run(&args),
         // For testing: `owndesk audio-test [pid]` captures 3 seconds of the
         // PC's sound (or one program's) and says how much came through.
         Some("audio-test") => {
@@ -894,6 +897,10 @@ async fn serve(args: Vec<String>) -> anyhow::Result<()> {
     let identity = tls::identity()?;
     let _ = auth::FINGERPRINT.set(identity.fingerprint.clone());
     auth::watch_revocations();
+    if INTERNAL_KEY.get().is_some() {
+        // Under the service: keep the status the app's "This PC" page shows.
+        tokio::spawn(appctl::publish_status(identity.fingerprint_hex(), port));
+    }
 
     let app = Router::new()
         .route("/", get(index))

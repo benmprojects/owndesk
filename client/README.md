@@ -166,6 +166,33 @@ token-protected local connection to the Rust side for video, sound and input.
   set up over the pinned connection.
 - **Session tokens** stay in memory only. The app signs in again when one lapses.
 
+## This PC (the Windows host, from the app)
+
+The installer puts the host program beside the app as `owndesk-host.exe`
+(`tauri.windows.conf.json` bundles `target/release/owndesk.exe`, so build the
+host before the app). The **This PC** page (`ui/pc.html`, `src/thispc.rs`)
+turns it on and manages it.
+
+- **What the page shows** needs no approval: whether the service is running
+  (asked of the service manager) and the status the running host publishes in
+  `%ProgramData%\owndesk-public\status.json`: version, addresses, paired
+  devices' names and permissions, the rendezvous server's address and state.
+  Ordinary users can read that file but not change it. It holds no keys.
+- **What the page changes** needs administrator approval each time. The app
+  starts `owndesk-host.exe app-do <port> <token>` elevated (Windows shows its
+  prompt). The host program connects back to a localhost port the app opened,
+  proves it is the one just started with the one-time token, takes one
+  request and answers it. A pairing link or a server key travels over that
+  connection only: not on a command line, not in a file.
+- **Turning on** copies the host to `owndesk.exe` in the same folder and
+  installs the service from that copy, so the installer never has to replace
+  a running program. The service then follows the app's copy: after an app
+  update it swaps itself for the new version and restarts (`src/appctl.rs`
+  in the host). If the app is uninstalled, the service removes itself.
+- **A host installed by hand** (`deploy-service.ps1`) is shown as "installed
+  separately" and left alone until you press **Let the app keep it up to
+  date**.
+
 ## Away from home (rendezvous server)
 
 A host can be given a rendezvous server (see

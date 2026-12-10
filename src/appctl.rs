@@ -1,0 +1,382 @@
+//! Being turned on, off and managed from the OwnDesk app's "This PC" page.
+//!
+//! The app's installer puts a copy of this program beside the app as
+//! `owndesk-host.exe`. That copy never runs as the service: Windows can't
+//! replace a program that is running, and an installer that can't replace
+//! its files asks for a reboot. Instead:
+//!
+//!   * **Turning on** (`app-do`, run by the app with administrator approval)
+//!     copies it to `owndesk.exe` in the same folder, installs the service
+//!     from that copy, and leaves a marker in the data folder saying the app
+//!     looks after this host.
+//!   * **Updates:** when the app is updated, the installer replaces
+//!     `owndesk-host.exe`. The service notices within half a minute, swaps
+//!     its own program for the new one and restarts itself (`Upkeep`).
+//!   * **Removal:** if the app is uninstalled, the service removes itself.
+//!
+//! Everything that changes the host (pairing codes, devices, permissions, the
+//! rendezvous server) needs administrator rights, as on the command line. The
+//! app starts `owndesk-host.exe app-do <port> <token>` elevated (Windows asks
+//! the person to approve), and the two talk over a localhost connection the
+//! app opened: the request goes one way and the result (a pairing link, say)
+//! comes back, without either being written anywhere other users could read.
+//!
+//! What the page *shows* needs no approval: the service's helper keeps a small
+//! status file (`%ProgramData%\owndesk-public\status.json`, read-only to
+//! ordinary users) with the version, addresses, paired devices' names and
+//! permissions, and the rendezvous server's address and state. No keys.
+
+use std::io::{BufRead, BufReader, Write};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::{Value, json};
+
+use crate::audit::{self, Event};
+use crate::{admin, rendezvous, service, store};
+
+/// The copy the app's installer owns.
+pub const PAYLOAD: &str = "owndesk-host.exe";
+/// The copy the service runs.
+const SERVICE_EXE: &str = "owndesk.exe";
+/// The service's previous program, for the moment between swap and restart.
+const OLD_EXE: &str = "owndesk.old.exe";
+/// The app itself; if it and the payload are gone, the app was uninstalled.
+const APP_EXE: &str = "owndesk-client.exe";
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+fn marker() -> PathBuf {
+    store::data_dir().join("managed-by-app")
+}
+
+/// Whether the app looks after this host (turned on from "This PC").
+pub fn managed() -> bool {
+    marker().exists()
+}
+
+fn here() -> Result<PathBuf> {
+    let me = std::env::current_exe()?;
+    me.parent().map(Path::to_path_buf).ok_or_else(|| anyhow!("no folder for {}", me.display()))
+}
+
+// ── requests from the app ───────────────────────────────────────────────────
+
+/// `owndesk app-do <port> <token>`: connects back to the app, takes one
+/// request and answers it.
+pub fn run(args: &[String]) -> Result<()> {
+    let (Some(port), Some(token)) = (args.get(1).and_then(|p| p.parse::<u16>().ok()), args.get(2)) else {
+        bail!("app-do is run by the OwnDesk app")
+    };
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).context("the app is not waiting for this")?;
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    writeln!(stream, "{token}")?;
+    let mut line = String::new();
+    BufReader::new(stream.try_clone()?).read_line(&mut line)?;
+    let reply = match serde_json::from_str::<Value>(&line).map_err(anyhow::Error::from).and_then(|request| handle(&request)) {
+        Ok(mut reply) => {
+            reply["ok"] = json!(true);
+            reply
+        }
+        Err(e) => json!({ "ok": false, "error": format!("{e:#}") }),
+    };
+    writeln!(stream, "{reply}")?;
+    Ok(())
+}
+
+fn handle(request: &Value) -> Result<Value> {
+    // OWNDESK_DATA (a host run by hand for testing) needs no elevation.
+    if !store::is_elevated() && std::env::var_os("OWNDESK_DATA").is_none() {
+        bail!("This needs administrator approval.");
+    }
+    let flag = |name: &str, default: bool| request[name].as_bool().unwrap_or(default);
+    let text = |name: &str| request[name].as_str().unwrap_or_default().to_string();
+    match request["do"].as_str().unwrap_or_default() {
+        "on" => {
+            turn_on()?;
+            Ok(json!({}))
+        }
+        "off" => {
+            turn_off()?;
+            Ok(json!({}))
+        }
+        "pair" => {
+            let perms = store::Perms {
+                control: flag("control", true),
+                clipboard: flag("clipboard", true),
+                files: flag("files", true),
+                unattended: flag("unattended", false),
+            };
+            let minutes = request["minutes"].as_u64().unwrap_or(10).clamp(1, 60);
+            let code = store::new_pairing(perms, minutes)?;
+            let (url, _) = admin::pairing_link(&code, service::HELPER_PORT, None)?;
+            audit::record(Event::Changed, &format!("made a pairing code for {minutes} min with {}", perms.describe()));
+            Ok(json!({ "url": url, "expires": store::now_secs() + minutes * 60, "perms": perms }))
+        }
+        "revoke" => {
+            let mut devices = store::load_devices();
+            let device = store::lookup(&mut devices, &text("device"))?.clone();
+            devices.retain(|d| d.id != device.id);
+            store::save_devices(&devices)?;
+            audit::record(Event::Revoked, &format!("removed \"{}\" ({})", device.name, device.id));
+            Ok(json!({}))
+        }
+        "set" => {
+            let mut devices = store::load_devices();
+            let device = store::lookup(&mut devices, &text("device"))?;
+            device.perms = store::Perms {
+                control: flag("control", device.perms.control),
+                clipboard: flag("clipboard", device.perms.clipboard),
+                files: flag("files", device.perms.files),
+                unattended: flag("unattended", device.perms.unattended),
+            };
+            let summary = format!("\"{}\" ({}) now allowed: {}", device.name, device.id, device.perms.describe());
+            store::save_devices(&devices)?;
+            audit::record(Event::Changed, &summary);
+            Ok(json!({}))
+        }
+        "rendezvous" => {
+            let server = rendezvous::save(&text("url"), &text("key"))?;
+            audit::record(Event::Changed, &format!("rendezvous server set to {}", server.url));
+            Ok(json!({ "url": server.url }))
+        }
+        "rendezvous-off" => {
+            rendezvous::clear()?;
+            audit::record(Event::Changed, "rendezvous server removed");
+            Ok(json!({}))
+        }
+        other => bail!("unknown request \"{other}\""),
+    }
+}
+
+/// Installs (or repairs) the service from this program and marks it as looked
+/// after by the app. Paired devices and the host's identity are kept.
+fn turn_on() -> Result<()> {
+    let me = std::env::current_exe()?;
+    let target = here()?.join(SERVICE_EXE);
+    if service::exists() {
+        service::uninstall().context("could not stop the service that was already there")?;
+    }
+    if me != target {
+        // The old service's helpers take a moment to let go of the file.
+        let mut copied = std::fs::copy(&me, &target);
+        for _ in 0..40 {
+            if copied.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+            copied = std::fs::copy(&me, &target);
+        }
+        copied.with_context(|| format!("could not put the host in place at {}", target.display()))?;
+    }
+    let installed = std::process::Command::new(&target)
+        .arg("install-service")
+        .env("OWNDESK_QUIET", "1")
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .context("could not start the installer step")?;
+    if !installed.status.success() {
+        let said = format!("{}{}", String::from_utf8_lossy(&installed.stdout), String::from_utf8_lossy(&installed.stderr));
+        bail!("the service could not be installed: {}", said.lines().last().unwrap_or("no reason given").trim());
+    }
+    store::write_atomic(&marker(), b"The OwnDesk app keeps this host up to date and removes it with the app.\n")?;
+    audit::record(Event::Changed, "this PC was turned on as a host from the OwnDesk app");
+    Ok(())
+}
+
+/// Stops and removes the service. Paired devices and the identity stay in the
+/// data folder, so turning it on again needs no new pairing.
+fn turn_off() -> Result<()> {
+    if service::exists() {
+        service::uninstall()?;
+    }
+    let _ = std::fs::remove_file(marker());
+    let me = std::env::current_exe()?;
+    let target = here()?.join(SERVICE_EXE);
+    if me != target {
+        for _ in 0..20 {
+            if std::fs::remove_file(&target).is_ok() || !target.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    audit::record(Event::Changed, "this PC was turned off as a host from the OwnDesk app");
+    Ok(())
+}
+
+// ── the service keeping itself current ──────────────────────────────────────
+
+pub enum Outcome {
+    Nothing,
+    /// The new program is in place and a restart has been asked for.
+    Restarting,
+    /// The app is gone and so, now, is the service.
+    Removed,
+}
+
+/// Run from the service loop: follows the app's copy of the host program.
+pub struct Upkeep {
+    next: Instant,
+    own: Option<[u8; 32]>,
+    /// The payload as last looked at: size, time, and whether it had settled.
+    seen: Option<(u64, Option<SystemTime>)>,
+    /// A payload that was swapped in already (so a failed restart isn't retried for ever).
+    tried: Option<[u8; 32]>,
+    missing_since: Option<Instant>,
+}
+
+impl Upkeep {
+    pub fn new() -> Upkeep {
+        Upkeep { next: Instant::now() + Duration::from_secs(20), own: None, seen: None, tried: None, missing_since: None }
+    }
+
+    pub fn tick(&mut self, log: &dyn Fn(&str)) -> Outcome {
+        if Instant::now() < self.next {
+            return Outcome::Nothing;
+        }
+        self.next = Instant::now() + Duration::from_secs(30);
+        if !managed() {
+            return Outcome::Nothing;
+        }
+        let (Ok(me), Ok(dir)) = (std::env::current_exe(), here()) else { return Outcome::Nothing };
+        let _ = std::fs::remove_file(dir.join(OLD_EXE));
+        let payload = dir.join(PAYLOAD);
+
+        let Ok(meta) = std::fs::metadata(&payload) else {
+            // During an update the installer removes the old files for a few
+            // seconds. Only a lasting absence, of the app too, means uninstalled.
+            if dir.join(APP_EXE).exists() {
+                self.missing_since = None;
+                return Outcome::Nothing;
+            }
+            let since = *self.missing_since.get_or_insert_with(Instant::now);
+            if since.elapsed() < Duration::from_secs(120) {
+                return Outcome::Nothing;
+            }
+            log("the OwnDesk app has been uninstalled; removing the host service too");
+            return match remove_self(&me, &dir) {
+                Ok(()) => Outcome::Removed,
+                Err(e) => {
+                    log(&format!("could not remove the service: {e:#}"));
+                    self.missing_since = Some(Instant::now());
+                    Outcome::Nothing
+                }
+            };
+        };
+        self.missing_since = None;
+
+        // Wait until the file has stopped changing (the installer may still be writing it).
+        let stamp = (meta.len(), meta.modified().ok());
+        if self.seen != Some(stamp) {
+            self.seen = Some(stamp);
+            self.next = Instant::now() + Duration::from_secs(5);
+            return Outcome::Nothing;
+        }
+        let Ok(theirs) = std::fs::read(&payload).map(|bytes| store::sha256(&bytes)) else { return Outcome::Nothing };
+        if self.own.is_none() {
+            self.own = std::fs::read(&me).ok().map(|bytes| store::sha256(&bytes));
+        }
+        if self.own == Some(theirs) || self.tried == Some(theirs) {
+            return Outcome::Nothing;
+        }
+        self.tried = Some(theirs);
+
+        log("the app has a different host version; switching to it");
+        match swap_and_restart(&me, &dir, &payload) {
+            Ok(()) => Outcome::Restarting,
+            Err(e) => {
+                log(&format!("could not switch to the app's host version: {e:#}"));
+                Outcome::Nothing
+            }
+        }
+    }
+}
+
+/// A running program can't be overwritten but can be renamed: move this one
+/// aside, put the new one in its place, and have the service restarted.
+fn swap_and_restart(me: &Path, dir: &Path, payload: &Path) -> Result<()> {
+    let old = dir.join(OLD_EXE);
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(me, &old).context("could not move the running program aside")?;
+    if let Err(e) = std::fs::copy(payload, me) {
+        let _ = std::fs::rename(&old, me);
+        return Err(e).context("could not copy the new program into place");
+    }
+    std::process::Command::new("cmd")
+        .args(["/c", "net stop owndesk & net start owndesk"])
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .spawn()
+        .context("could not ask for the service to be restarted")?;
+    Ok(())
+}
+
+/// The app was uninstalled: delete the service, its firewall rule and (once
+/// this process has ended) its program.
+fn remove_self(me: &Path, dir: &Path) -> Result<()> {
+    service::delete()?;
+    let _ = std::fs::remove_file(marker());
+    let tidy = format!(
+        "ping -n 6 127.0.0.1 >nul & del /q \"{}\" \"{}\" & rmdir \"{}\"",
+        me.display(),
+        dir.join(OLD_EXE).display(),
+        dir.display()
+    );
+    let _ = std::process::Command::new("cmd").args(["/c", &tidy]).creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS).spawn();
+    audit::record(Event::Changed, "the OwnDesk app was uninstalled; the host service removed itself");
+    Ok(())
+}
+
+// ── status for the app ──────────────────────────────────────────────────────
+
+fn public_dir() -> PathBuf {
+    let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+    PathBuf::from(base).join("owndesk-public")
+}
+
+/// Keeps `status.json` current, for the app's "This PC" page. Run by the
+/// service's helper for as long as it lives.
+pub async fn publish_status(fingerprint: String, port: u16) {
+    let dir = public_dir();
+    if std::fs::create_dir_all(&dir).is_ok() {
+        // Ordinary users may read it; only the system and administrators write.
+        let _ = std::process::Command::new("icacls")
+            .arg(&dir)
+            .args(["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "/grant:r", "*S-1-5-32-545:(OI)(CI)RX"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+    let path = dir.join("status.json");
+    let mut written = String::new();
+    let mut tailscale: Option<String> = None;
+    let mut asked: Option<Instant> = None;
+    loop {
+        // Asking Tailscale starts a program; once a minute is plenty.
+        if asked.is_none_or(|at| at.elapsed() > Duration::from_secs(60)) {
+            tailscale = tokio::task::spawn_blocking(crate::tailscale_address).await.ok().flatten();
+            asked = Some(Instant::now());
+        }
+        let addresses: Vec<String> = crate::lan_address().into_iter().chain(tailscale.clone()).collect();
+        let devices: Vec<Value> = store::load_devices()
+            .into_iter()
+            .map(|d| json!({ "id": d.id, "name": d.name, "perms": d.perms, "paired": d.paired, "last_seen": d.last_seen }))
+            .collect();
+        let status = json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "port": port,
+            "fingerprint": fingerprint,
+            "addresses": addresses,
+            "devices": devices,
+            "rendezvous": { "url": rendezvous::load().map(|s| s.url), "status": rendezvous::status() },
+            "managed": managed(),
+        })
+        .to_string();
+        if status != written && store::write_atomic(&path, status.as_bytes()).is_ok() {
+            written = status;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+}

@@ -50,6 +50,15 @@
     </div>
   </div>
 
+  <div class="phonewrap" id="thispc" hidden>
+    <div class="heading"><h2>This PC</h2></div>
+    <div class="card phonecard" id="pccard" role="button" tabindex="0">
+      <div class="hicon"><svg class="i"><use href="#i-monitor"/></svg></div>
+      <div class="grow"><b>Let your other devices control this PC</b><span class="sub" id="pcsub">Off</span></div>
+      <svg class="i chev"><use href="#i-chev"/></svg>
+    </div>
+  </div>
+
   <section id="add" class="card" hidden>
     <div class="head">
       <h2>Add a PC</h2>
@@ -315,6 +324,20 @@ if (phone) {
     $('phonesub').textContent = s.running
       ? `On · ${s.devices === 1 ? '1 paired device' : `${s.devices} paired devices`}`
       : 'Off. Tap to set it up.';
+  }).catch(() => {});
+}
+
+// On a Windows PC: the PC's own host and its settings (pc.html).
+if (!phone) {
+  invoke('pc_status').then(s => {
+    if (!s.included && s.service === 'absent') return;   // a copy without the host
+    $('thispc').hidden = false;
+    $('pccard').onclick = () => { location.href = 'pc.html'; };
+    $('pccard').onkeydown = e => { if (e.key === 'Enter') location.href = 'pc.html'; };
+    const n = s.host?.devices?.length ?? 0;
+    $('pcsub').textContent = s.service === 'running'
+      ? `On · ${n === 1 ? '1 paired device' : `${n} paired devices`}`
+      : 'Off. Open to set it up.';
   }).catch(() => {});
 }
 

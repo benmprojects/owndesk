@@ -46,8 +46,8 @@ pub fn qr_text(data: &str) -> String {
     }
 }
 
-/// Prints a pairing QR code and the details beside it.
-pub fn print_pairing(code: &str, perms: store::Perms, minutes: u64, port: u16, address: Option<String>) -> Result<()> {
+/// The pairing link for `code`, and the addresses it names.
+pub fn pairing_link(code: &str, port: u16, address: Option<String>) -> Result<(String, Vec<String>)> {
     let fingerprint = tls::fingerprint()?;
     let lan = crate::lan_address();
     let tailscale = crate::tailscale_address();
@@ -57,6 +57,12 @@ pub fn print_pairing(code: &str, perms: store::Perms, minutes: u64, port: u16, a
     // With a rendezvous server set, the device can also pair and connect from
     // another network.
     let url = pairing_url(&first, port, code, &fingerprint, &addresses[1..]) + &rendezvous::link_part();
+    Ok((url, addresses))
+}
+
+/// Prints a pairing QR code and the details beside it.
+pub fn print_pairing(code: &str, perms: store::Perms, minutes: u64, port: u16, address: Option<String>) -> Result<()> {
+    let (url, addresses) = pairing_link(code, port, address)?;
     println!("{}", qr_text(&url));
     println!("  Scan with the OwnDesk app, or the phone's camera to pair in the browser.");
     println!("  Pairing code (single use, {minutes} minutes): {code}");

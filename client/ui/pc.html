@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>This PC · OwnDesk</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+<symbol id="i-back" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+<symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16v4"/></symbol>
+<symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v8M7 6.5a7.5 7.5 0 1 0 10 0"/></symbol>
+<symbol id="i-qr" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2.5v2.5H14zM18 18h2v2h-2zM18 14h2M14 19.5h1"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12.2a1 1 0 0 0 1 .8h8a1 1 0 0 0 1-.8L18 7M9 7V4.5h6V7"/></symbol>
+<symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 7.6-1.7"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6z"/></symbol>
+<symbol id="i-pointer" viewBox="0 0 24 24"><path d="M6 3.5l12 7.2-5.4 1.3 3.2 6.4-2.6 1.3-3.2-6.4L6 17.5z"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+<symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.4 4 5.6 4 9s-1.4 6.6-4 9c-2.6-2.4-4-5.6-4-9s1.4-6.6 4-9z"/></symbol>
+</svg>
+<main>
+  <button id="back" class="ghost back"><svg class="i"><use href="#i-back"/></svg>Your PCs</button>
+  <div class="phead">
+    <div class="hicon"><svg class="i"><use href="#i-monitor"/></svg></div>
+    <div><h1>This PC</h1><p>Let your other devices see and control this PC, including at the lock screen.</p></div>
+  </div>
+
+  <section class="card section">
+    <div class="statusrow">
+      <div class="grow">
+        <b id="name">…</b>
+        <div class="meta" id="state"></div>
+      </div>
+      <button id="toggle" class="primary" hidden></button>
+    </div>
+    <dl class="facts" id="facts" hidden>
+      <dt>Addresses</dt><dd id="addr"></dd>
+      <dt>Identity</dt><dd><code id="fp"></code></dd>
+      <dt>Host version</dt><dd id="ver"></dd>
+    </dl>
+    <div id="msg"></div>
+    <div class="note" id="adminnote">
+      Changes on this page need administrator approval: Windows asks each time, and nothing changes if you answer No.
+      Paired devices with unattended access can see the lock screen and sign in by typing their own password there.
+    </div>
+    <div class="note" id="adopt" hidden>
+      This PC's host was installed separately, so the app doesn't update it.
+      <div class="row"><button id="adoptbtn">Let the app keep it up to date</button></div>
+    </div>
+  </section>
+
+  <div id="whenon" hidden>
+  <section class="card section" id="away">
+    <h2>Away from home</h2>
+    <p class="lead">With your own rendezvous server, paired devices reach this PC from any network, without Tailscale. The server only passes encrypted data along; it can't see or control anything.</p>
+    <div class="check">
+      <svg class="i"><use href="#i-globe"/></svg>
+      <div class="grow"><b id="rvtitle">Checking…</b><span id="rvtext"></span></div>
+      <button id="rvoff" hidden>Turn off</button>
+    </div>
+    <div id="rvoffers"></div>
+    <div class="row"><button id="rvmanual" class="ghost">Enter a server by hand</button></div>
+    <div class="note" id="rvform" hidden>
+      The address and key of the server you deployed (see the project's <b>rendezvous</b> folder).
+      <div class="row"><input id="rvurl" placeholder="https://owndesk-rendezvous.….workers.dev" autocomplete="off" spellcheck="false" aria-label="Server address"></div>
+      <div class="row"><input id="rvkey" placeholder="Server key" autocomplete="off" spellcheck="false" aria-label="Server key"></div>
+      <div class="row"><button id="rvsave" class="primary">Use this server</button></div>
+    </div>
+    <div id="rvmsg" class="bad"></div>
+  </section>
+
+  <section class="card section">
+    <h2>Pair a device</h2>
+    <p class="lead">Show a one-time code, then scan it with OwnDesk on the other device (<b>Add a PC</b>), or open its link in a browser there.</p>
+    <div class="opts">
+      <label class="opt"><input type="checkbox" autocomplete="off" id="o-control" checked><div><b>Control</b><span>Mouse and keyboard. Without it, the device can only watch.</span></div></label>
+      <label class="opt"><input type="checkbox" autocomplete="off" id="o-unattended"><div><b>Unattended</b><span>Connect without asking here first, including at the lock screen. For your own devices. Leave off to get an Allow / Deny prompt on this PC each time.</span></div></label>
+      <label class="opt"><input type="checkbox" autocomplete="off" id="o-clipboard" checked><div><b>Clipboard</b><span>Copy and paste between the devices.</span></div></label>
+      <label class="opt"><input type="checkbox" autocomplete="off" id="o-files" checked><div><b>Files</b><span>Send and fetch files.</span></div></label>
+    </div>
+    <button id="pair" class="primary"><svg class="i"><use href="#i-qr"/></svg>Show pairing code</button>
+    <div id="pairmsg" class="bad"></div>
+    <div class="qrbox" id="qrbox" hidden>
+      <div class="qr" id="qr"></div>
+      <div class="qrtext">
+        <p id="expiry"></p>
+        <div class="linkfield" id="link"></div>
+        <div class="row">
+          <button id="copy"><svg class="i"><use href="#i-copy"/></svg>Copy link</button>
+          <button id="hideqr" class="ghost">Done</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card section">
+    <h2>Paired devices</h2>
+    <div id="devices"></div>
+  </section>
+  </div>
+</main>
+
+<script>
+const { invoke } = window.__TAURI__.core;
+const $ = id => document.getElementById(id);
+const ico = name => `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+const why = e => String(e).replace(/^\d+ /, '');
+function say(text, kind = '') { $('msg').textContent = text; $('msg').className = kind; }
+
+$('back').onclick = () => { location.href = 'home.html'; };
+
+function chip(text, kind = '', icon = '') {
+  const c = document.createElement('span');
+  c.className = `chip ${kind}`;
+  c.innerHTML = icon ? ico(icon) : '<span class="dot"></span>';
+  c.append(text);
+  return c;
+}
+
+// One change to the host. Windows asks for approval; the page then catches up
+// with what the host reports (it refreshes its status every few seconds).
+let busy = false;
+async function change(request, where = say) {
+  if (busy) return null;
+  busy = true;
+  where('Waiting for administrator approval…', '');
+  try {
+    const reply = await invoke('pc_do', { request });
+    where('', '');
+    return reply;
+  } catch (e) {
+    where(why(e), 'bad');
+    return null;
+  } finally {
+    busy = false;
+    for (const wait of [600, 2500, 5000]) setTimeout(refresh, wait);
+  }
+}
+
+let status = null;
+function show(s) {
+  status = s;
+  const on = s.service === 'running';
+  const host = s.host;
+  $('name').textContent = s.name || 'This PC';
+  const state = $('state');
+  state.textContent = '';
+  if (!s.included && s.service === 'absent') state.append(chip('Not included in this copy', 'bad'));
+  else state.append(on ? chip('On', 'good') : chip(s.service === 'stopped' ? 'Stopped' : 'Off'));
+  if (on && host) state.append(chip(host.devices.length === 1 ? '1 paired device' : `${host.devices.length} paired devices`, '', 'shield'));
+  $('toggle').hidden = !s.included;
+  $('toggle').innerHTML = `${ico('power')}${on ? 'Turn off' : 'Turn on'}`;
+  $('toggle').className = on ? '' : 'primary';
+  $('facts').hidden = !(on && host);
+  $('whenon').hidden = !(on && host);
+  $('adopt').hidden = !(on && host && !host.managed && s.included);
+  if (!s.included && s.service === 'absent') say('This copy of OwnDesk doesn’t include the host. Install OwnDesk from the installer to use this page.', '');
+  if (!(on && host)) return;
+  $('addr').textContent = host.addresses.length ? host.addresses.map(a => `${a}:${host.port}`).join(', ') : 'No network address right now';
+  const fp = host.fingerprint || '';
+  $('fp').textContent = fp.length > 30 ? `${fp.slice(0, 11)} … ${fp.slice(-11)}` : fp;
+  $('fp').title = fp;
+  $('ver').textContent = host.version + (host.version !== s.app_version ? ` (the app is ${s.app_version})` : '');
+  showAway(host.rendezvous || {}, s.offers || []);
+  showDevices(host.devices);
+}
+
+async function refresh() {
+  if (busy) return;
+  try { show(await invoke('pc_status')); } catch (e) { say(why(e), 'bad'); }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+setInterval(() => { if (!document.hidden) refresh(); }, 5000);
+
+$('toggle').onclick = async () => {
+  const on = status?.service === 'running';
+  if (on && !confirm('Turn this PC off as a host? Paired devices stay paired, but can’t connect until you turn it on again.')) return;
+  await change({ do: on ? 'off' : 'on' });
+};
+$('adoptbtn').onclick = () => change({ do: 'on' });
+
+// ── away from home ───────────────────────────────────────────────────────────
+const rvSay = (text, kind) => { $('rvmsg').textContent = kind === 'bad' ? text : ''; if (kind !== 'bad' && text) $('rvtext').textContent = text; };
+function showAway(r, offers) {
+  const state = r.status?.state || 'off';
+  $('rvoff').hidden = !r.url;
+  $('rvmanual').hidden = !!r.url;
+  if (r.url) $('rvform').hidden = true;
+  const where = (r.url || '').replace(/^https?:\/\//, '');
+  $('rvtitle').textContent = !r.url ? 'Not set up'
+    : state === 'connected' ? 'On: reachable from anywhere'
+    : state === 'problem' ? 'Not connected' : 'Connecting…';
+  $('rvtext').textContent = !r.url ? 'Paired devices reach this PC on the same network or over Tailscale only.'
+    : state === 'problem' ? `${where}: ${r.status.detail}` : where;
+  $('rvtext').className = state === 'problem' ? 'warn' : '';
+  const box = $('rvoffers');
+  box.textContent = '';
+  if (r.url) return;
+  for (const o of offers) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const use = document.createElement('button');
+    use.textContent = `Use the same server as ${o.name}`;
+    use.onclick = () => change({ do: 'rendezvous-use', host: o.host }, rvSay);
+    row.append(use);
+    box.append(row);
+  }
+}
+$('rvmanual').onclick = () => { $('rvform').hidden = !$('rvform').hidden; };
+$('rvsave').onclick = async () => {
+  if (await change({ do: 'rendezvous', url: $('rvurl').value, key: $('rvkey').value }, rvSay)) $('rvkey').value = '';
+};
+$('rvoff').onclick = () => change({ do: 'rendezvous-off' }, rvSay);
+
+// ── pairing ──────────────────────────────────────────────────────────────────
+let countdown = 0;
+const pairSay = (text, kind) => { $('pairmsg').textContent = text; $('pairmsg').className = kind === 'bad' ? 'bad' : 'muted'; };
+$('pair').onclick = async () => {
+  const r = await change({
+    do: 'pair', control: $('o-control').checked, unattended: $('o-unattended').checked,
+    clipboard: $('o-clipboard').checked, files: $('o-files').checked, minutes: 10,
+  }, pairSay);
+  if (!r) return;
+  $('qr').innerHTML = r.svg;
+  $('link').textContent = r.url;
+  $('qrbox').hidden = false;
+  $('pair').hidden = true;
+  clearInterval(countdown);
+  const tick = () => {
+    const left = Math.max(0, r.expires - Date.now() / 1000);
+    $('expiry').textContent = left > 0 ? `Works once, for the next ${Math.ceil(left / 60)} min.` : 'This code has expired. Make a new one.';
+    if (left <= 0) clearInterval(countdown);
+  };
+  tick();
+  countdown = setInterval(tick, 5000);
+};
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('link').textContent); $('copy').innerHTML = `${ico('check')}Copied`; }
+  catch { $('copy').textContent = 'Select the link and copy it'; }
+  setTimeout(() => { $('copy').innerHTML = `${ico('copy')}Copy link`; }, 2000);
+};
+$('hideqr').onclick = () => { $('qrbox').hidden = true; $('pair').hidden = false; $('qr').textContent = ''; $('link').textContent = ''; clearInterval(countdown); refresh(); };
+
+// ── devices ─────────────────────────────────────────────────────────────────
+function ago(secs) {
+  if (!secs) return 'never connected';
+  const d = Date.now() / 1000 - secs;
+  if (d < 60) return 'connected just now';
+  if (d < 3600) return `connected ${Math.round(d / 60)} min ago`;
+  if (d < 86400) return `connected ${Math.round(d / 3600)} h ago`;
+  return `connected ${Math.round(d / 86400)} days ago`;
+}
+let shownDevices = '';
+function showDevices(devices) {
+  // Redraw only when something changed, so a button isn't replaced mid-click.
+  const key = JSON.stringify(devices);
+  if (key === shownDevices) return;
+  shownDevices = key;
+  const box = $('devices');
+  box.textContent = '';
+  if (!devices.length) { box.innerHTML = '<p class="muted">None yet. Pair one above.</p>'; return; }
+  for (const d of devices) {
+    const row = document.createElement('div');
+    row.className = 'devrow';
+    const info = document.createElement('div'); info.className = 'grow';
+    const name = document.createElement('b'); name.textContent = d.name;
+    const meta = document.createElement('div'); meta.className = 'muted';
+    meta.textContent = ago(d.last_seen);
+    info.append(name, meta);
+    const toggles = document.createElement('div'); toggles.className = 'toggles';
+    const flip = (key, label, icon) => {
+      const b = document.createElement('button');
+      b.innerHTML = `${ico(icon)}${label}`;
+      b.className = d.perms[key] ? 'on' : '';
+      b.title = d.perms[key] ? `On. Click to turn ${label.toLowerCase()} off.` : `Off. Click to turn ${label.toLowerCase()} on.`;
+      b.onclick = () => change({ do: 'set', device: d.id, [key]: !d.perms[key] });
+      return b;
+    };
+    const remove = document.createElement('button');
+    remove.className = 'ghost icon'; remove.title = 'Remove this device'; remove.setAttribute('aria-label', 'Remove this device');
+    remove.innerHTML = ico('trash');
+    remove.onclick = () => { if (confirm(`Remove ${d.name}? It will need a new pairing code to connect again.`)) change({ do: 'revoke', device: d.id }); };
+    toggles.append(flip('control', 'Control', 'pointer'), flip('unattended', 'Unattended', 'unlock'), remove);
+    row.append(info, toggles);
+    box.append(row);
+  }
+}
+
+refresh();
+</script>
+</body>
+</html>

@@ -58,7 +58,7 @@ use windows::core::{PCWSTR, PWSTR};
 const SERVICE_NAME: &str = "owndesk";
 const DISPLAY_NAME: &str = "OwnDesk remote host";
 /// The port the helper serves the viewer on.
-const HELPER_PORT: u16 = 8080;
+pub const HELPER_PORT: u16 = 8080;
 /// The localhost-only port the window helper listens on.
 pub const WINDOW_HELPER_PORT: u16 = 18080;
 /// How often to try starting the window helper while nobody is signed in.
@@ -169,6 +169,38 @@ fn firewall_rule(add: bool) -> Result<()> {
     if add && !output.status.success() {
         bail!("netsh: {}", String::from_utf8_lossy(&output.stdout).trim());
     }
+    Ok(())
+}
+
+/// Whether the service is installed (needs no special rights).
+pub fn exists() -> bool {
+    use windows::Win32::System::Services::{SC_MANAGER_CONNECT, SERVICE_QUERY_STATUS};
+    unsafe {
+        let Ok(scm) = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) else { return false };
+        let name = wide(SERVICE_NAME);
+        let service = OpenServiceW(scm, PCWSTR(name.as_ptr()), SERVICE_QUERY_STATUS);
+        let found = service.is_ok();
+        if let Ok(service) = service {
+            let _ = CloseServiceHandle(service);
+        }
+        let _ = CloseServiceHandle(scm);
+        found
+    }
+}
+
+/// Removes the service without stopping it first: for the service to remove
+/// itself. Windows deletes it once this process has ended.
+pub fn delete() -> Result<()> {
+    unsafe {
+        let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ALL_ACCESS).context("could not open the service manager")?;
+        let name = wide(SERVICE_NAME);
+        let service = OpenServiceW(scm, PCWSTR(name.as_ptr()), SERVICE_ALL_ACCESS).context("the OwnDesk service is not installed")?;
+        let result = DeleteService(service);
+        let _ = CloseServiceHandle(service);
+        let _ = CloseServiceHandle(scm);
+        result.context("could not delete the service")?;
+    }
+    let _ = firewall_rule(false);
     Ok(())
 }
 
@@ -323,8 +355,17 @@ fn service_loop() {
     let mut last_window_error: Option<String> = None;
     // Shared by the two helpers only; see the module notes.
     let internal_key = crate::generate_key();
+    // Follows the app's copy of this program, if the app looks after this host.
+    let mut upkeep = crate::appctl::Upkeep::new();
 
     while !STOP.load(Ordering::SeqCst) {
+        match upkeep.tick(&|line| log(line)) {
+            crate::appctl::Outcome::Nothing => {}
+            // The restart arrives as an ordinary stop request.
+            crate::appctl::Outcome::Restarting => log("waiting to be restarted with the new version"),
+            crate::appctl::Outcome::Removed => STOP.store(true, Ordering::SeqCst),
+        }
+
         let session = unsafe { WTSGetActiveConsoleSessionId() };
         let have_console = session != 0xFFFF_FFFF;
 

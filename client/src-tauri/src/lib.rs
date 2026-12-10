@@ -18,6 +18,9 @@ mod link;
 mod net;
 mod phonehost;
 mod store;
+/// The Windows host, managed from the app ("This PC").
+#[cfg(windows)]
+mod thispc;
 mod transfer;
 mod update;
 
@@ -509,6 +512,8 @@ pub fn run() {
         appwindow::fit_app_window,
         appwindow::set_app_title,
         appwindow::close_app_window,
+        thispc::pc_status,
+        thispc::pc_do,
         transfer::clip_watch,
         transfer::clip_unwatch,
         transfer::clip_send,

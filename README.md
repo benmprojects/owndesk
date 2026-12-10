@@ -96,7 +96,22 @@ screen.
 
 ## Install the host (the PC)
 
-Build it (see below), then in an **administrator** PowerShell in this folder:
+**The easy way: from the app.** The Windows installer (`.msi`) carries the
+host. Install OwnDesk, open **This PC** on the machine list and press **Turn
+on**. Nothing listens for connections until you do. The same page shows a
+pairing QR code, lists and removes paired devices, changes what each may do,
+and sets the [rendezvous server](#away-from-home-your-own-rendezvous-server).
+Each change asks for administrator approval (the Windows prompt), because the
+host runs as a service that can reach the lock screen.
+
+A host turned on this way is kept up to date by the app: when the app
+updates, the service switches to the new version within half a minute, and if
+the app is uninstalled the service removes itself. Paired devices are kept
+across updates and across turning it off and on.
+
+**By hand, without the app** (a PC you only want to be controlled, or a build
+of your own). Build it (see below), then in an **administrator** PowerShell in
+this folder:
 
 ```powershell
 .\deploy-service.ps1
@@ -106,6 +121,8 @@ This copies `owndesk.exe` to `C:\Program Files\OwnDesk`, installs the
 service, opens the firewall for private and Tailscale networks, and shows a
 QR code to pair your first device with unattended access. To update later,
 build again and run `.\deploy-service.ps1 -NoPair`; paired devices are kept.
+A host installed this way is yours to update: the app leaves it alone (its
+This PC page offers to take it over).
 
 Managing devices (administrator PowerShell):
 
@@ -245,6 +262,7 @@ path if yours is elsewhere.
 | `src/library.rs` | The Start menu's apps, and starting them |
 | `src/transfer.rs`, `src/clipwin.rs` | Clipboard sync and file transfer |
 | `src/service.rs`, `src/consent.rs`, `src/indicator.rs`, `src/audit.rs` | The service, the consent prompt, the session bar, the event log |
+| `src/appctl.rs` | Being turned on, managed and kept up to date by the app's This PC page |
 | `web/index.html` | The viewer page (built into both the host and the app) |
 | `client/` | The Windows and Android app (and, in `client/src-tauri/src/phonehost/`, the phone host, which shares `auth.rs`, `store.rs`, `tls.rs`, `rendezvous.rs` and `audit.rs` with the PC host) |
 | `rendezvous/` | The optional rendezvous server: a Cloudflare Worker you deploy to your own account |

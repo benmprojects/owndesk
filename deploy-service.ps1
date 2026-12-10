@@ -46,6 +46,10 @@ Write-Host "Copied to $exe"
 
 & $exe install-service
 if ($LASTEXITCODE -ne 0) { throw 'install-service failed (see above).' }
+# A host deployed by hand is not the app's to update: without this, a host that
+# was turned on from the app's "This PC" page would swap this build back for
+# the one the app shipped with.
+Remove-Item (Join-Path $env:ProgramData 'owndesk\managed-by-app') -ErrorAction SilentlyContinue
 
 if ($NoPair) { Write-Host 'Updated. Paired devices are unchanged.'; return }
 Write-Host ''
