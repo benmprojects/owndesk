@@ -79,14 +79,21 @@ if ($secrets.Count) {
 # 4. Check the deployed server end to end (only possible when this run made
 #    the key: Cloudflare never shows a stored secret again).
 if ($key) {
-    Write-Host 'Checking the deployed server...' -ForegroundColor Cyan
-    Start-Sleep -Seconds 5
+    Write-Host 'Checking the deployed server (a new workers.dev address can take a few minutes to come up)...' -ForegroundColor Cyan
     $env:OWNDESK_RV = $url
     $env:OWNDESK_KEY = $key
-    node test.mjs
-    $checked = $LASTEXITCODE -eq 0
+    $checked = $false
+    foreach ($try in 1..15) {
+        $result = node test.mjs 2>&1 | ForEach-Object { "$_" }
+        if ($LASTEXITCODE -eq 0) { $checked = $true; break }
+        Start-Sleep -Seconds 20
+    }
+    $result | Write-Host
     Remove-Item Env:OWNDESK_RV, Env:OWNDESK_KEY
-    if (-not $checked) { Write-Host 'The check failed (see above). The server is deployed; it may just need a minute.' -ForegroundColor Yellow }
+    if (-not $checked) {
+        Write-Host 'The check did not pass (see above). The server is deployed; try `node test.mjs` in the rendezvous folder later,' -ForegroundColor Yellow
+        Write-Host 'with OWNDESK_RV and OWNDESK_KEY set to the address and key below.' -ForegroundColor Yellow
+    }
 }
 
 Write-Host ''
