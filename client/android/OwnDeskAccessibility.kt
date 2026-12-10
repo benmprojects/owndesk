@@ -52,6 +52,7 @@ class OwnDeskAccessibility : AccessibilityService() {
 
   override fun onServiceConnected() {
     instance = this
+    reportedOn = getSystemService(android.os.PowerManager::class.java).isInteractive
     Bridge.sendState()
     // Android starts this service again after a restart (or if it ended the
     // app): bring the phone host back if it was on, without anyone opening
@@ -89,6 +90,7 @@ class OwnDeskAccessibility : AccessibilityService() {
     forgetPassword()
     modifiers.clear()
     stroke = null
+    lockOnEnd = false
     blackoutWanted = false
     try { applyBlackout() } catch (_: Throwable) {}
   }
@@ -149,6 +151,14 @@ class OwnDeskAccessibility : AccessibilityService() {
   @Volatile private var remoteWake = 0L
   // When the screen last went off.
   @Volatile private var wentOff = 0L
+  // Whether Android last reported the screen on or off here. That report
+  // follows the screen by a fraction of a second.
+  @Volatile private var reportedOn = true
+  // When a wake was first asked for with the screen off and that not yet
+  // reported; 0 when there is no such wait.
+  @Volatile private var unreported = 0L
+  // The viewer asked for the phone to be locked when its session ends.
+  @Volatile private var lockOnEnd = false
 
   fun blackoutShown() = blackShown
 
@@ -157,6 +167,12 @@ class OwnDeskAccessibility : AccessibilityService() {
       blackoutWanted = on
       applyBlackout()
     }
+  }
+
+  // "Lock when I disconnect": the viewer asks for the phone to be locked when
+  // its session ends, however it ends (a lost connection included).
+  fun setLockOnEnd(on: Boolean) {
+    lockOnEnd = on
   }
 
   // The viewer's session is over (Bridge): nothing of it stays behind. Keys
@@ -169,6 +185,11 @@ class OwnDeskAccessibility : AccessibilityService() {
       stroke = null
       blackoutWanted = false
       applyBlackout()
+      if (lockOnEnd) {
+        lockOnEnd = false
+        performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+        Diag.log("locked: the viewer asked for that when its session ends")
+      }
     }
   }
 
@@ -180,13 +201,27 @@ class OwnDeskAccessibility : AccessibilityService() {
   // screen, however often the viewer asks to wake it.
   fun remoteWaking(): Boolean {
     val now = SystemClock.uptimeMillis()
-    if (blackoutWanted && now - wentOff < AT_PHONE_MS) {
+    val off = !getSystemService(android.os.PowerManager::class.java).isInteractive
+    // "Only just gone off" starts when the screen does, not when Android
+    // reports it here a moment later: until that report comes (the screen is
+    // off, and the last report said on), `wentOff` is still the time before.
+    // Should the report never come, the wait for it ends by itself.
+    if (off && reportedOn) {
+      if (unreported == 0L) unreported = now
+      if (now - unreported >= AT_PHONE_MS) {
+        reportedOn = false
+        wentOff = unreported
+      }
+    } else {
+      unreported = 0L
+    }
+    if (blackoutWanted && (now - wentOff < AT_PHONE_MS || (off && reportedOn))) {
       Bridge.sendJson(JSONObject().put("t", "notice").put("s", "The phone's screen has only just gone off. Try again in a few seconds."))
       return false
     }
     // Only a wake that can turn the screen on counts: asking while the screen
     // is already on must not explain a later press of the power button.
-    if (!getSystemService(android.os.PowerManager::class.java).isInteractive) remoteWake = now
+    if (off) remoteWake = now
     return true
   }
 
@@ -195,6 +230,8 @@ class OwnDeskAccessibility : AccessibilityService() {
   fun screenChanged(on: Boolean) {
     main.post {
       val now = SystemClock.uptimeMillis()
+      reportedOn = on
+      unreported = 0L
       if (!on) {
         wentOff = now
         // A wake asked for before the screen went off isn't why it next comes on.

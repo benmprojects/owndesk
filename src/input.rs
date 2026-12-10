@@ -345,14 +345,14 @@ fn handle(hwnd: usize, event: InputEvent) {
                 }
             }
             InputEvent::KeyDown { code } => {
-                if let Some((scan, extended)) = scancode(&code) {
+                if let Some((scan, extended)) = app_scancode(&code) {
                     if bring_to_front(hwnd) {
                         send_key(scan, extended, false);
                     }
                 }
             }
             InputEvent::KeyUp { code } => {
-                if let Some((scan, extended)) = scancode(&code) {
+                if let Some((scan, extended)) = app_scancode(&code) {
                     if owns_foreground(hwnd) {
                         send_key(scan, extended, true);
                     }
@@ -598,8 +598,7 @@ unsafe fn layout_key(ch: char, layout: HKL) -> Option<(u16, bool)> {
 /// is an extended key. Sending scancodes keeps shortcuts independent of the
 /// keyboard layouts on either end.
 ///
-/// The Windows keys are deliberately missing so the viewer cannot open the
-/// host's Start menu or use Win+ shortcuts to leave the streamed app.
+/// The Windows keys are for a whole screen only; see `app_scancode`.
 fn scancode(code: &str) -> Option<(u16, bool)> {
     let plain = |s: u16| Some((s, false));
     let extended = |s: u16| Some((s, true));
@@ -705,6 +704,16 @@ fn scancode(code: &str) -> Option<(u16, bool)> {
         "Insert" => extended(0x52),
         "Delete" => extended(0x53),
         "ContextMenu" => extended(0x5D),
+        "PrintScreen" => extended(0x37),
+        "MetaLeft" => extended(0x5B),
+        "MetaRight" => extended(0x5C),
         _ => None,
     }
+}
+
+/// The scancode for a key aimed at a single streamed app. The Windows keys
+/// are left out, so the viewer cannot open the host's Start menu or use Win+
+/// shortcuts to leave the app it was given.
+fn app_scancode(code: &str) -> Option<(u16, bool)> {
+    if code.starts_with("Meta") { None } else { scancode(code) }
 }

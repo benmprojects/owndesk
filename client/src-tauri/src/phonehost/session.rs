@@ -243,6 +243,8 @@ impl PeerConnectionEventHandler for Handler {
                             // Black-screen mode: cover the phone's own screen while it is controlled.
                             "blackout" if control => bridge::send(&json!({ "op": "blackout", "on": value["on"].as_bool().unwrap_or(false) })),
                             "wake" if control => bridge::send(&json!({ "op": "wake", "unlock": value["unlock"].as_bool().unwrap_or(false) })),
+                            // "Lock when I disconnect": the phone locks when this session ends.
+                            "lockend" if control => bridge::send(&json!({ "op": "lockend", "on": value["on"].as_bool().unwrap_or(false) })),
                             // Input goes to the Accessibility service as it came.
                             // (A PIN key is passed straight on and never kept.)
                             k if control && CONTROL.contains(&k) => bridge::send(&json!({ "op": "input", "e": value })),

@@ -192,6 +192,7 @@ object Bridge {
         OwnDeskAccessibility.instance?.sessionEnded()
       }
       "blackout" -> OwnDeskAccessibility.instance?.setBlackout(message.optBoolean("on"))
+      "lockend" -> OwnDeskAccessibility.instance?.setLockOnEnd(message.optBoolean("on"))
       "keyframe" -> Streamer.keyframe()
       "smooth" -> Projection.request(context)
       "input" -> OwnDeskAccessibility.instance?.input(message.getJSONObject("e"))

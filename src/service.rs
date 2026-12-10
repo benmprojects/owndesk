@@ -365,6 +365,8 @@ fn service_loop() {
     let internal_key = crate::generate_key();
     // Follows the app's copy of this program, if the app looks after this host.
     let mut upkeep = crate::appctl::Upkeep::new();
+    // Ctrl+Alt+Del for a viewer: Windows takes it from the service only.
+    let sas = std::thread::spawn(|| crate::keys::serve_ctrl_alt_del(&STOP, log));
 
     while !STOP.load(Ordering::SeqCst) {
         match upkeep.tick(&|line| log(line)) {
@@ -439,6 +441,7 @@ fn service_loop() {
     if let Some((pi, _)) = window_helper.take() {
         unsafe { stop_process(&pi) };
     }
+    let _ = sas.join();
 }
 
 unsafe fn is_running(process: HANDLE) -> bool {

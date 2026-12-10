@@ -78,6 +78,28 @@ Needs the PC to allow this device the clipboard or files permission
   Ctrl+Alt+Left) cycles through All screens and each monitor. On a phone,
   swipe the top bar.
 
+## Keys and locking
+
+- **Keys** on the streaming toolbar (**More → Keys** on a phone) sends the
+  combinations your own device keeps for itself or can't send at all:
+  Ctrl+Alt+Del, Alt+Tab, Alt+F4, the Windows key, Win+D, Ctrl+Shift+Esc,
+  Esc and Print Screen, and **Lock the PC now**. With a single app open
+  instead of a whole screen, only Alt+F4, Esc and the lock are offered: the
+  Windows keys would let you leave the app you were given, and the PC
+  refuses them there.
+- **Ctrl+Alt+Del** needs the PC's OwnDesk installed as a service. Windows
+  has a policy for it, "Disable or enable software Secure Attention
+  Sequence", which by default leaves services out. If nobody has set that
+  policy on the PC, OwnDesk sets it to "Services" for the moment of the key
+  and takes it away again two seconds later. If somebody has set it and it
+  leaves services out, OwnDesk leaves it alone and tells you.
+- **Lock the PC when I disconnect** (in the same menu; **More → When I
+  disconnect** on a phone) is remembered for each PC on this device. The PC
+  does the locking when your session ends, however it ends, so a connection
+  that is lost locks it too. Switching to another screen of the same PC is
+  not a disconnect. It applies to whole-screen sessions, and needs the
+  Control permission.
+
 ## Link check
 
 **Link** on the toolbar (or **Link check** on the main window, Ctrl+Alt+L, or
@@ -124,6 +146,9 @@ Android sets the limits:
   smooth video is off while it is on. The panel is still powered, and the
   status bar is not shown. Anyone holding the phone can end it by pressing
   the power button twice; the black screen says so.
+- **Lock on exit.** The viewer's **Lock on exit** button has the phone lock
+  itself when your session ends, a lost connection included. It is
+  remembered for each phone on the viewing device.
 - **Clipboard and files go one way, to the phone.** Android doesn't let a
   background app read the clipboard. Files arrive in the phone's Downloads.
 - **Sound** comes with smooth video only (Android shares sound only with the
@@ -377,4 +402,3 @@ for a week, so the first build after a quiet spell is a slow one.)
 - Discovering hosts on the tailnet and LAN (pairing still needs the QR code).
 - App windows on Android (it keeps one viewer and switches between windows).
 - Copying folders (files only, for now).
-- Ctrl+Alt+Del, and keys Windows keeps for itself (Win, Alt+Tab).

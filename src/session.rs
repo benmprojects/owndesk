@@ -270,6 +270,10 @@ struct Handler {
     /// Whose session this is, when it crosses networks (for the log).
     away: Option<String>,
     started: Instant,
+    /// The viewer asked for the PC to be locked when this session ends.
+    lock_on_end: Arc<std::sync::atomic::AtomicBool>,
+    /// A whole screen is shown, not one app (Ctrl+Alt+Del is for these).
+    desktop: bool,
 }
 
 /// How long a paused connection may take to carry on before the session ends.
@@ -342,6 +346,8 @@ impl PeerConnectionEventHandler for Handler {
         let control = self.control;
         let done = self.done.clone();
         let sound = self.sound.clone();
+        let lock_on_end = Arc::clone(&self.lock_on_end);
+        let desktop = self.desktop;
         runtime().spawn(Box::pin(async move {
             while let Some(event) = channel.poll().await {
                 match event {
@@ -371,6 +377,32 @@ impl PeerConnectionEventHandler for Handler {
                         }
                         if !control {
                             continue; // view-only device
+                        }
+                        // What keys can't do: lock the PC (now, or when this
+                        // session ends) and Ctrl+Alt+Del.
+                        if message.data.starts_with(br#"{"t":"lockend""#) {
+                            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&message.data) {
+                                lock_on_end.store(value["on"].as_bool().unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
+                            }
+                            continue;
+                        }
+                        let asked = if message.data.starts_with(br#"{"t":"lock""#) {
+                            Some(if crate::keys::lock() { Ok(()) } else { Err("The PC couldn't be locked.") })
+                        } else if message.data.starts_with(br#"{"t":"cad""#) {
+                            Some(if desktop {
+                                crate::keys::ctrl_alt_del()
+                            } else {
+                                Err("Ctrl+Alt+Del is for a whole screen, not a single app.")
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(answer) = asked {
+                            if let Err(why) = answer {
+                                let notice = serde_json::json!({ "t": "notice", "s": why }).to_string();
+                                let _ = channel.send_text(&notice).await;
+                            }
+                            continue;
                         }
                         match serde_json::from_slice::<input::InputEvent>(&message.data) {
                             Ok(event) => {
@@ -543,6 +575,7 @@ pub async fn create(
         Source::Desktop(_) => input::spawn_desktop_worker(Arc::clone(&shown)),
     })));
     let input_slot = Arc::clone(&input);
+    let lock_on_end: Arc<std::sync::atomic::AtomicBool> = Default::default();
     let handler = Arc::new(Handler {
         control: owner.control,
         input,
@@ -554,6 +587,8 @@ pub async fn create(
         changes: Default::default(),
         away: away.then(|| owner.name.clone()),
         started: Instant::now(),
+        lock_on_end: Arc::clone(&lock_on_end),
+        desktop: matches!(source, Source::Desktop(_)),
     });
 
     let peer = PeerConnectionBuilder::new()
@@ -833,6 +868,14 @@ pub async fn create(
             );
         }
         ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|a| !a.done.same_channel(&mine));
+        // "Lock when I disconnect": however the session ended (a lost
+        // connection included), once the device has nothing else open here.
+        if owner.control && lock_on_end.load(std::sync::atomic::Ordering::Relaxed) {
+            let still_here = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|a| a.device_id == owner.device_id);
+            if !still_here {
+                println!("locking the PC: \"{}\" asked for that when its session ends ({})", owner.name, if crate::keys::lock() { "done" } else { "failed" });
+            }
+        }
         // Stop the input thread once it has applied what is queued.
         input_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
         // Tell the viewer why, so it doesn't sit on a frozen picture.

@@ -192,6 +192,17 @@
   #dropzone .i { width:34px; height:34px; color:var(--accent-text); }
 
   /* A phone as the host: its buttons over the picture, and the PIN pad. */
+  /* Key combinations, and locking the PC (the toolbar's Keys button). */
+  #keysmenu { position:absolute; right:12px; top:8px; z-index:7; width:min(300px, calc(100% - 24px)); display:flex; flex-direction:column;
+    gap:2px; padding:6px; background:var(--surface); border:1px solid var(--line-strong); border-radius:14px;
+    box-shadow:var(--shadow-pop); font-size:13.5px; animation:rise .2s cubic-bezier(.2,.8,.2,1); }
+  #keysmenu[hidden] { display:none; }
+  #keysmenu button { display:flex; justify-content:space-between; gap:12px; text-align:left; background:transparent;
+    border:none; border-radius:9px; padding:8px 10px; color:var(--text); }
+  #keysmenu button:hover { background:var(--hover); }
+  #keysmenu button span { color:var(--dim); font-size:12.5px; white-space:nowrap; }
+  #keysmenu hr { border:none; border-top:1px solid var(--line); margin:4px 6px; }
+  #keysmenu label { display:flex; gap:9px; align-items:center; padding:8px 10px; }
   #phonebar { position:absolute; left:50%; bottom:14px; transform:translateX(-50%); z-index:6; display:flex; gap:2px;
     align-items:center; padding:4px; background:rgba(22,27,34,.88); border:1px solid var(--line-strong); border-radius:999px;
     box-shadow:var(--shadow-pop); max-width:calc(100% - 24px); overflow-x:auto; }
@@ -289,6 +300,8 @@
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.2 8.2 0 0 1 9.5 4a8.2 8.2 0 1 0 10.5 10.5z"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3L5 13.5h6l-1 7.5 8-10.5h-6z"/></symbol>
   <symbol id="i-dots" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></symbol>
+  <symbol id="i-keys" viewBox="0 0 24 24"><rect x="3" y="7" width="8" height="8" rx="2"/><rect x="13" y="7" width="8" height="8" rx="2"/><path d="M7 19h10"/></symbol>
 </svg>
 
 <div id="picker">
@@ -337,6 +350,7 @@
     <button id="sendfiles" class="tb" title="Send files to the PC's Downloads folder (or drop them on the picture)" hidden><svg class="i"><use href="#i-upload"/></svg><span class="lbl">Send files</span></button>
     <button id="linkbtn" class="tb" title="Check the link (Ctrl+Alt+L)"><svg class="i"><use href="#i-pulse"/></svg><span class="lbl">Link</span></button>
     <button id="soundbar" class="tb soundbtn" title="Sound from the PC"></button>
+    <button id="keysbtn" class="tb" title="Send a key combination (Ctrl+Alt+Del, Alt+Tab…), or lock the PC"><svg class="i"><use href="#i-keys"/></svg><span class="lbl">Keys</span></button>
     <button id="kbd" class="tb" title="Show the on-screen keyboard"><svg class="i"><use href="#i-keyboard"/></svg><span class="lbl">Keyboard</span></button>
     <button id="full" class="tb" title="Full screen"><svg class="i"><use href="#i-expand"/></svg><span class="lbl">Full screen</span></button>
     <button id="leave" class="tb danger" title="Disconnect"><svg class="i"><use href="#i-power"/></svg><span class="lbl">Disconnect</span></button>
@@ -348,6 +362,7 @@
     <div id="cursor"></div>
     <textarea id="softkeys" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
     <div id="xfer" hidden><div id="xfertext"></div><div id="xferrow"></div></div>
+    <div id="keysmenu" hidden></div>
     <div id="phonebar" hidden>
       <button data-nav="back" title="Back" aria-label="Back"><svg class="i"><use href="#i-back"/></svg></button>
       <button data-nav="home" title="Home" aria-label="Home"><svg class="i"><use href="#i-home"/></svg></button>
@@ -356,6 +371,7 @@
       <span class="sep"></span>
       <button id="smoothbtn" title="Smooth video: the phone asks to share its screen (until it next locks)"><svg class="i"><use href="#i-bolt"/></svg><span class="lbl2">Smooth</span></button>
       <button id="blackbtn" title="Black screen: cover the phone's own screen while you control it (the picture updates about once a second)"><svg class="i"><use href="#i-moon"/></svg><span class="lbl2">Black screen</span></button>
+      <button id="lockendbtn" title="Lock the phone when you disconnect, or if the connection is lost"><svg class="i"><use href="#i-lock"/></svg><span class="lbl2">Lock on exit</span></button>
       <button id="unlockbtn" title="Unlock the phone with its PIN"><svg class="i"><use href="#i-unlock"/></svg><span class="lbl2">Unlock</span></button>
       <button id="wakebtn" title="Turn the phone's screen on" aria-label="Wake the screen"><svg class="i"><use href="#i-power"/></svg></button>
     </div>
@@ -751,7 +767,7 @@ async function connect(w) {
     pc.addTransceiver('video', { direction: 'recvonly' });
     pc.addTransceiver('audio', { direction: 'recvonly' });
     channel = pc.createDataChannel('input', { ordered: true });
-    channel.onopen = () => { if (pc === me) { sendFit(); send({ t: 'state' }); if (soundOn) send({ t: 'sound', on: true }); } };
+    channel.onopen = () => { if (pc === me) { sendFit(); send({ t: 'state' }); if (soundOn) send({ t: 'sound', on: true }); if (lockEnd && w.kind === 'screen') send({ t: 'lockend', on: true }); } };
     // The host says when and why it ends the session.
     channel.onmessage = e => {
       if (pc !== me) return;
@@ -791,7 +807,7 @@ async function connect(w) {
         if (paused) { clearTimeout(paused); paused = null; hideXfer(); }
       } else if (state === 'disconnected') {
         if (!paused) {
-          showXfer('The connection paused. Waiting for it to carry on…', [], null, 20000);
+          showXfer('Connection interrupted. Reconnecting…', [], null, 20000);
           paused = setTimeout(() => { if (pc === me && me.connectionState !== 'connected') leave('The connection to the host was lost.'); }, 20000);
         }
       } else if (state === 'failed' || state === 'closed') {
@@ -868,16 +884,20 @@ function fillSwitcher() {
 source.onchange = () => {
   const w = entries.find(e => keyOf(e) === source.value);
   if (!w || (current && keyOf(w) === keyOf(current))) return;
-  teardown();
+  teardown(true);
   $('title').textContent = `Switching to ${w.title}…`;
   connect(w);
 };
 
-// Closes the connection but leaves the page as it is.
-function teardown() {
+// Closes the connection but leaves the page as it is. `switching` when
+// another screen or window of the same PC is about to be opened: that is not
+// a disconnect, so "Lock when I disconnect" is called off for this session.
+function teardown(switching = false) {
   clearInterval(statsTimer);
   stopTransfers();
   releaseAll();
+  closeKeys();
+  if (switching && lockEnd) send({ t: 'lockend', on: false });
   stopCoast();
   setRight(false);
   // Tell the host at once, so it ends the session (and puts back a window
@@ -1335,6 +1355,73 @@ function releaseAll() { for (const code of held) send({ t: 'ku', code }); held.c
 window.addEventListener('blur', releaseAll);
 document.addEventListener('visibilitychange', () => document.hidden && releaseAll());
 
+// ---- key combinations, and locking ------------------------------------------
+// Combinations this device keeps for itself (Alt+Tab, the Windows key) or
+// that no keyboard event can carry (Ctrl+Alt+Del). `screen` ones are for a
+// whole screen, not a single app: the PC refuses them there anyway.
+const COMBOS = [
+  { name: 'Ctrl+Alt+Del', cad: true, screen: true },
+  { name: 'Alt+Tab', keys: ['AltLeft', 'Tab'], screen: true },
+  { name: 'Alt+F4', hint: 'Close the window', keys: ['AltLeft', 'F4'] },
+  { name: 'Windows key', hint: 'Start menu', keys: ['MetaLeft'], screen: true },
+  { name: 'Win+D', hint: 'Show the desktop', keys: ['MetaLeft', 'KeyD'], screen: true },
+  { name: 'Ctrl+Shift+Esc', hint: 'Task Manager', keys: ['ControlLeft', 'ShiftLeft', 'Escape'], screen: true },
+  { name: 'Esc', keys: ['Escape'] },
+  { name: 'Print Screen', keys: ['PrintScreen'], screen: true },
+  { name: 'Lock the PC now', lock: true },
+];
+const combosHere = () => COMBOS.filter(c => !c.screen || current?.kind === 'screen');
+function sendCombo(c) {
+  releaseAll();
+  if (c.cad) return send({ t: 'cad' });
+  if (c.lock) return send({ t: 'lock' });
+  for (const code of c.keys) send({ t: 'kd', code });
+  // Held for a moment, as fingers would: some programs miss a key that is
+  // pressed and let go in the same instant.
+  setTimeout(() => { for (const code of [...c.keys].reverse()) send({ t: 'ku', code }); }, 60);
+}
+
+// "Lock when I disconnect", remembered for each PC or phone on this device.
+// The host does the locking when the session ends, however it ends, so a
+// connection that is lost locks it too.
+const LOCKEND_KEY = 'owndesk.lockend.' + (nativeHost || location.host);
+let lockEnd = false;
+try { lockEnd = localStorage.getItem(LOCKEND_KEY) === 'on'; } catch {}
+function setLockEnd(on) {
+  lockEnd = on;
+  try { localStorage.setItem(LOCKEND_KEY, on ? 'on' : 'off'); } catch {}
+  if (current?.kind === 'screen') send({ t: 'lockend', on });
+  $('lockendbtn').classList.toggle('on', on);
+  if (on) showXfer(`The ${phoneState ? 'phone' : 'PC'} will lock when you disconnect, or if the connection is lost.`, [], null, 6000);
+}
+$('lockendbtn').classList.toggle('on', lockEnd);
+$('lockendbtn').onclick = () => { setLockEnd(!lockEnd); view.focus(); };
+
+const keysMenu = $('keysmenu');
+function closeKeys() { keysMenu.hidden = true; }
+function openKeys() {
+  keysMenu.textContent = '';
+  for (const c of combosHere()) {
+    if (c.lock) keysMenu.append(document.createElement('hr'));
+    const b = document.createElement('button');
+    b.append(c.name, Object.assign(document.createElement('span'), { textContent: c.hint || '' }));
+    b.onclick = () => { closeKeys(); sendCombo(c); view.focus(); };
+    keysMenu.append(b);
+  }
+  if (current?.kind === 'screen') {
+    const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: lockEnd });
+    box.onchange = () => setLockEnd(box.checked);
+    const label = document.createElement('label');
+    label.append(box, 'Lock the PC when I disconnect');
+    keysMenu.append(label);
+  }
+  keysMenu.hidden = false;
+}
+$('keysbtn').onclick = e => { e.stopPropagation(); if (keysMenu.hidden) openKeys(); else { closeKeys(); view.focus(); } };
+document.addEventListener('pointerdown', e => {
+  if (!keysMenu.hidden && !keysMenu.contains(e.target) && !$('keysbtn').contains(e.target)) closeKeys();
+}, true);
+
 // On-screen keyboards (Android, iOS) mostly don't report key codes, so read
 // the text they produce from a hidden field instead.
 $('kbd').onclick = () => softkeys.focus();
@@ -1589,7 +1676,7 @@ function showCapsule() {
 }
 function switchTo(w) {
   if (!w || (current && keyOf(w) === keyOf(current))) return;
-  teardown();
+  teardown(true);
   $('captitle').textContent = `Switching to ${w.title}…`;
   $('title').textContent = `Switching to ${w.title}…`;
   connect(w);
@@ -1685,6 +1772,13 @@ function renderMore() {
        button('A\u2212', () => { setDensity(density - 0.05); renderMore(); }),
        ...[0.85, 1, 1.25].map(d => button(`${Math.round(d * 100)}%`, () => { setDensity(d); renderMore(); }, Math.abs(density - d) < 0.01)),
        button('A+', () => { setDensity(density + 0.05); renderMore(); }));
+  if (!phoneState) {
+    line('Keys:', ...combosHere().map(c => button(c.hint ? `${c.name} (${c.hint.toLowerCase()})` : c.name, () => { closeSheet(); sendCombo(c); })));
+  }
+  if (current?.kind === 'screen') {
+    line('When I disconnect:', button('Leave it as it is', () => { setLockEnd(false); renderMore(); }, !lockEnd),
+                               button(phoneState ? 'Lock the phone' : 'Lock the PC', () => { setLockEnd(true); renderMore(); }, lockEnd));
+  }
   line('', button('Check the link', () => { closeSheet(); linkCheck(); }));
   line('Sound:', button('Off', () => { setSound(false); renderMore(); }, !soundOn),
                  button('On', () => { setSound(true); renderMore(); }, soundOn));
@@ -1843,7 +1937,7 @@ if (nativeHost) {
 // Controls drawn over the picture are OwnDesk's own. What happens on them
 // must not also reach the host as a click, a scroll or a key (a press on the
 // unlock pad was landing on the phone's screen underneath it as a tap).
-for (const id of ['phonebar', 'pinpad', 'xfer', 'note']) {
+for (const id of ['phonebar', 'pinpad', 'xfer', 'note', 'keysmenu']) {
   for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'wheel', 'keydown', 'keyup', 'contextmenu']) {
     $(id).addEventListener(type, e => e.stopPropagation());
   }
@@ -1858,6 +1952,8 @@ let phoneState = null, toldAccessibility = false, askedBlack = false;
 function showPhone(m) {
   phoneState = m;
   $('phonebar').hidden = false;
+  $('keysbtn').hidden = true;
+  closeKeys();
   $('smoothbtn').hidden = m.mode === 'smooth' || !!m.blackoutWanted;
   $('blackbtn').classList.toggle('on', !!m.blackoutWanted);
   if (!askedBlack && 'blackoutWanted' in m) {
@@ -1879,6 +1975,7 @@ function hidePhone() {
   toldAccessibility = false;
   askedBlack = false;
   $('phonebar').hidden = true;
+  $('keysbtn').hidden = false;
   closePin();
 }
 for (const b of document.querySelectorAll('#phonebar [data-nav]')) b.onclick = () => { send({ t: 'nav', a: b.dataset.nav }); view.focus(); };

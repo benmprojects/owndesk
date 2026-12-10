@@ -15,6 +15,7 @@ mod encoder;
 mod folder;
 mod indicator;
 mod input;
+mod keys;
 mod library;
 mod rendezvous;
 mod service;
