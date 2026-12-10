@@ -166,6 +166,63 @@ token-protected local connection to the Rust side for video, sound and input.
   set up over the pinned connection.
 - **Session tokens** stay in memory only. The app signs in again when one lapses.
 
+## Away from home (rendezvous server)
+
+A host can be given a rendezvous server (see
+[../rendezvous/README.md](../rendezvous/README.md)); the app needs no
+setting of its own. The host tells each paired device about its server at
+sign-in, and pairing links carry it (`&rv=…&rk=…`), so a device can even be
+paired from another network.
+
+- **When it is used.** The app tries the host's addresses first (local
+  network, Tailscale). If none answers, it asks the server for the host. A
+  direct address always wins when both work, so being at home never goes the
+  long way round. The machine list then says "Online · away from its
+  network", and the picker shows an "Away from its network" chip.
+- **What travels where.** The same pinned HTTPS connection runs through the
+  server as a tunnel (`net.rs`: the address `rendezvous`), so the server
+  carries ciphertext only, and a host that is not the one you paired with
+  still fails the handshake. Sign-in, the window list, clipboard and files
+  all go that way. Video is WebRTC as always; for these sessions the page
+  gets STUN and, if the server has a TURN key, relay addresses (the
+  `ice_servers` command), and the host does the same. **Link check** says
+  whether a session ended up direct or relayed.
+- **The server key** is stored with the host's entry in `hosts.json`, sealed
+  like the device key. It is never shown in the app.
+- **A phone as a host** is set up on the This phone page, under **Away from
+  home**: one tap to use the same server as a PC it is paired with, or the
+  address and key typed in.
+
+### Testing the rendezvous route
+
+Everything up to the video can be tested on one PC, with no Cloudflare
+account:
+
+```powershell
+# 1. A local server (terminal 1)
+cd rendezvous; npm install
+"OWNDESK_KEY=dev-key-0123456789abcdef" | Set-Content .dev.vars -NoNewline
+npx wrangler dev --port 18787
+
+# 2. A host with its own data folder, pointed at it (terminal 2)
+$env:OWNDESK_DATA = "$env:TEMP\owndesk-rv-host"
+cargo run -- rendezvous set http://127.0.0.1:18787 dev-key-0123456789abcdef
+cargo run -- 8095
+
+# 3. An unattended pairing link, then the test (terminal 3)
+$env:OWNDESK_DATA = "$env:TEMP\owndesk-rv-host"
+cargo run -- pair --unattended --port 8095      # copy the "Link:" line
+Remove-Item Env:OWNDESK_DATA
+$env:OWNDESK_TEST_LINK = '<the link>'
+$env:OWNDESK_CLIENT_DATA = "$env:TEMP\owndesk-rv-client"
+cargo test --manifest-path client/src-tauri/Cargo.toml -- --ignored through_a_rendezvous_server
+```
+
+The test pairs, signs in and makes signed-in calls using only the tunnel,
+and checks that a wrong server key and a wrong host certificate are both
+refused. Whether video gets through real networks (and the relay) can only
+be seen with a deployed server and two devices on different networks.
+
 ## Build
 
 ```powershell
@@ -280,6 +337,7 @@ for a week, so the first build after a quiet spell is a slow one.)
 
 ## Not yet
 
+- Going through a rendezvous server from a browser (the app only).
 - Discovering hosts on the tailnet and LAN (pairing still needs the QR code).
 - App windows on Android (it keeps one viewer and switches between windows).
 - Copying folders (files only, for now).

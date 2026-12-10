@@ -4,9 +4,13 @@ Use your own Windows PC's apps from your Android phone or another PC: one
 app at a time in its own window, or the whole desktop. And the other way
 round: see and control your Android phone from your PC. OwnDesk runs on your
 own devices and they talk to each other directly, over your local network or
-[Tailscale](https://tailscale.com). There is no cloud service and no account,
-and your screens, input and files never go through anyone else's servers.
+[Tailscale](https://tailscale.com). There is no OwnDesk cloud service and no
+account, and nothing readable ever goes through anyone else's servers.
 (The app checks GitHub for its own updates; you can turn that off.)
+
+To reach your devices from other networks without Tailscale, you can deploy
+your own small [rendezvous server](#away-from-home-your-own-rendezvous-server)
+to a free Cloudflare account. It only passes encrypted data along.
 
 | | Windows | Android |
 |---|---|---|
@@ -68,6 +72,16 @@ Android 11 or later, and black-screen mode Android 14 or later.
   addresses, and locks out repeated failed sign-ins. Video and sound are
   WebRTC (DTLS-SRTP); everything else is HTTPS pinned to the PC's
   certificate.
+- **A rendezvous server, if you set one up, is not trusted with anything.**
+  It joins a device to a host and passes bytes between them. Those bytes are
+  the same HTTPS connection, pinned to the host's certificate, so the server
+  (and Cloudflare) see only ciphertext and cannot read, change or impersonate
+  it; pairing, sign-in, permissions and the log work exactly as they do on
+  the local network. Video goes device to device where the networks allow,
+  or through Cloudflare's TURN relay if you enable it, encrypted end to end
+  either way. What the server does learn: when your devices connect, their
+  IP addresses, and how much data passes. Its key keeps other people off
+  your Cloudflare account; it is not what protects your PC.
 - **Passwords:** OwnDesk never stores or replays them. At the lock screen you
   type your own password, live.
 - **A phone as a host** follows the same rules: its own certificate, paired
@@ -105,6 +119,42 @@ Managing devices (administrator PowerShell):
 
 Without the service, `owndesk.exe` run as yourself streams app windows (not
 the lock screen) until you close it.
+
+## Away from home: your own rendezvous server
+
+On the same network, or with Tailscale on both devices, nothing more is
+needed. To reach a host from any other network (mobile data, another office)
+without Tailscale, deploy the small server in [rendezvous/](rendezvous/) to
+your own Cloudflare account. The free plan is enough for personal use.
+
+1. **Deploy it** (needs Node.js; it signs you in to Cloudflare in the
+   browser):
+
+   ```powershell
+   pwsh tools/setup-rendezvous.ps1
+   ```
+
+   It prints the server's address and its key.
+2. **Tell each host.** On a PC, in an administrator PowerShell:
+
+   ```powershell
+   & "C:\Program Files\OwnDesk\owndesk.exe" rendezvous set https://owndesk-rendezvous.<you>.workers.dev <key>
+   & "C:\Program Files\OwnDesk\owndesk.exe" rendezvous      # shows whether it is connected
+   ```
+
+   On a phone: **This phone** > **Away from home**. If the phone is paired
+   with a PC that already uses the server, one tap copies it across.
+3. **Devices need nothing typed in.** A paired device learns the server the
+   next time it connects to the host directly, and new pairing codes include
+   it. After that, when no direct address answers, the app goes through the
+   server and the machine list says "away from its network".
+
+The video still goes straight between the two devices when their networks
+allow it. Some networks (most mobile data, some offices) don't; for those the
+setup script can add Cloudflare's TURN relay, which is metered on your
+account (see [rendezvous/README.md](rendezvous/README.md)). Without the
+relay, such a connection fails with a message and Tailscale remains the way
+through.
 
 ## The app (Windows and Android)
 
@@ -160,8 +210,10 @@ What you get, and what Android limits:
 - **Sound** (with Smooth), and **text and files to the phone** (files land in
   Downloads). Android does not let a background app read the clipboard, so
   nothing comes back that way.
-- **Reach:** the same network, or Tailscale on both devices. In Tailscale on
-  the phone, leave **Block incoming connections** off.
+- **Reach:** the same network, Tailscale on both devices, or your own
+  [rendezvous server](#away-from-home-your-own-rendezvous-server) (**Away
+  from home** on the This phone page). In Tailscale on the phone, leave
+  **Block incoming connections** off.
 
 Details, and how it works, are in
 [client/README.md](client/README.md#this-phone-the-phone-as-a-host).
@@ -184,6 +236,7 @@ path if yours is elsewhere.
 |---|---|
 | `src/main.rs` | HTTPS server, API routes, modes, command line |
 | `src/auth.rs`, `src/store.rs`, `src/tls.rs` | Pairing, sign-in, devices and permissions, the certificate |
+| `src/rendezvous.rs` | The host's connection to a rendezvous server, and tunnels through it |
 | `src/session.rs` | One WebRTC session: video, sound, input, data channel |
 | `src/capture.rs`, `src/desktop.rs` | Capturing one window (Windows.Graphics.Capture) or the desktop (DXGI) |
 | `src/encoder.rs` | H.264 encoding: the graphics card first, then the processor |
@@ -193,14 +246,16 @@ path if yours is elsewhere.
 | `src/transfer.rs`, `src/clipwin.rs` | Clipboard sync and file transfer |
 | `src/service.rs`, `src/consent.rs`, `src/indicator.rs`, `src/audit.rs` | The service, the consent prompt, the session bar, the event log |
 | `web/index.html` | The viewer page (built into both the host and the app) |
-| `client/` | The Windows and Android app (and, in `client/src-tauri/src/phonehost/`, the phone host, which shares `auth.rs`, `store.rs`, `tls.rs` and `audit.rs` with the PC host) |
+| `client/` | The Windows and Android app (and, in `client/src-tauri/src/phonehost/`, the phone host, which shares `auth.rs`, `store.rs`, `tls.rs`, `rendezvous.rs` and `audit.rs` with the PC host) |
+| `rendezvous/` | The optional rendezvous server: a Cloudflare Worker you deploy to your own account |
 
 ## Limits
 
 - Hosts are Windows PCs and Android phones. There is no host or app for
   macOS, Linux or iOS (a browser can view from them).
-- Devices must reach each other directly: same network, or Tailscale. There
-  is no relay server.
+- Devices reach each other on the same network, over Tailscale, or through
+  a rendezvous server you deploy yourself; there is no shared public one.
+  Through the rendezvous server a browser can't be used, only the app.
 - A phone's picture is about one frame a second unless Smooth is on, and its
   lock screen can't be shown (Android's rules).
 - An app window's own title bar is part of the picture, so it shows twice.

@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::audit::{self, Event};
-use super::{auth, store, tls};
+use super::{auth, rendezvous, store, tls};
 
 /// The first port tried; another free one is used (and kept) if it is taken.
 const DEFAULT_PORT: u16 = 8080;
@@ -353,6 +353,9 @@ pub async fn phone_host_pair(options: PairOptions) -> Result<Value, String> {
     if addresses.len() > 1 {
         url.push_str(&format!("&alt={}", addresses[1..].join(",")));
     }
+    // With a rendezvous server set, the device can also reach this phone
+    // from another network.
+    url.push_str(&rendezvous::link_part());
     let svg = qrcode::QrCode::new(url.as_bytes())
         .map_err(err)?
         .render::<qrcode::render::svg::Color>()
@@ -365,6 +368,58 @@ pub async fn phone_host_pair(options: PairOptions) -> Result<Value, String> {
     #[cfg(target_os = "android")]
     let _ = crate::keystore::host_service(true, &service_text());
     Ok(json!({ "url": url, "svg": svg, "expires": store::now_secs() + minutes * 60, "perms": perms }))
+}
+
+/// The phone host's rendezvous server: its address and whether the phone is
+/// connected to it, plus the servers of paired PCs, offered as one-tap choices.
+fn rendezvous_json() -> Value {
+    setup();
+    let current = rendezvous::load();
+    let mut offers: Vec<Value> = Vec::new();
+    for host in crate::store::load_hosts() {
+        let Some(server) = host.rendezvous else { continue };
+        if current.as_ref().is_some_and(|c| c.url == server.url) || offers.iter().any(|o| o["url"] == server.url.as_str()) {
+            continue;
+        }
+        offers.push(json!({ "host": host.id, "name": host.name, "url": server.url }));
+    }
+    json!({
+        "url": current.map(|c| c.url),
+        "status": if running() { json!(rendezvous::status()) } else { json!({ "state": "off" }) },
+        "offers": offers,
+    })
+}
+
+#[tauri::command]
+pub async fn phone_rendezvous() -> Value {
+    rendezvous_json()
+}
+
+/// Uses a rendezvous server typed in by hand.
+#[tauri::command]
+pub async fn phone_rendezvous_set(url: String, key: String) -> Result<Value, String> {
+    setup();
+    let server = rendezvous::save(&url, &key).map_err(err)?;
+    audit::record(Event::Changed, &format!("rendezvous server set to {}", server.url));
+    Ok(rendezvous_json())
+}
+
+/// Uses the same rendezvous server as a PC this phone is paired with.
+#[tauri::command]
+pub async fn phone_rendezvous_use(host_id: String) -> Result<Value, String> {
+    setup();
+    let server = crate::store::find_host(&host_id).map_err(err)?.rendezvous.ok_or("That PC has no rendezvous server.")?;
+    let saved = rendezvous::save(&server.url, &server.key().map_err(err)?).map_err(err)?;
+    audit::record(Event::Changed, &format!("rendezvous server set to {}", saved.url));
+    Ok(rendezvous_json())
+}
+
+#[tauri::command]
+pub async fn phone_rendezvous_off() -> Result<Value, String> {
+    setup();
+    rendezvous::clear().map_err(err)?;
+    audit::record(Event::Changed, "rendezvous server removed");
+    Ok(rendezvous_json())
 }
 
 #[tauri::command]

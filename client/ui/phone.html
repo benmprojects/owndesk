@@ -24,7 +24,8 @@
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
   <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3L5 13.5h6l-1 7.5 8-10.5h-6z"/></symbol>
-  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.4 4 5.6 4 9s-1.4 6.6-4 9c-2.6-2.4-4-5.6-4-9s1.4-6.6 4-9z"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/></symbol>
 </svg>
 <main>
   <button id="back" class="ghost back"><svg class="i"><use href="#i-back"/></svg>Your PCs</button>
@@ -77,6 +78,25 @@
       <svg class="i"><use href="#i-bolt"/></svg>
       <div class="grow"><b>Smooth video</b><span>Without a prompt the picture updates about once a second. Choose <b>Smooth</b> on the other device and the phone asks to share its screen (tap <b>Start now</b> here, or on the picture from there). Android stops it each time the phone locks.</span></div>
     </div>
+  </section>
+
+  <section class="card section" id="away">
+    <h2>Away from home</h2>
+    <p class="lead">With your own rendezvous server, paired devices reach this phone from any network, without Tailscale. The server only passes encrypted data along; it can't see or control anything.</p>
+    <div class="check">
+      <svg class="i"><use href="#i-globe"/></svg>
+      <div class="grow"><b id="rvtitle">Checking…</b><span id="rvtext"></span></div>
+      <button id="rvoff" hidden>Turn off</button>
+    </div>
+    <div id="rvoffers"></div>
+    <div class="row"><button id="rvmanual" class="ghost">Enter a server by hand</button></div>
+    <div class="note" id="rvform" hidden>
+      The address and key of the server you deployed (see the project's <b>rendezvous</b> folder).
+      <div class="row"><input id="rvurl" placeholder="https://owndesk-rendezvous.….workers.dev" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Server address"></div>
+      <div class="row"><input id="rvkey" placeholder="Server key" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Server key"></div>
+      <div class="row"><button id="rvsave" class="primary">Use this server</button></div>
+    </div>
+    <div id="rvmsg" class="bad"></div>
   </section>
 
   <section class="card section">
@@ -154,8 +174,54 @@ function showStatus(s) {
   if (s.problem) say(s.problem, 'bad');
 }
 
+// The rendezvous server: reaching this phone from another network.
+function showAway(r) {
+  const state = r.status?.state || 'off';
+  $('rvoff').hidden = !r.url;
+  $('rvmanual').hidden = !!r.url;
+  if (r.url) $('rvform').hidden = true;
+  const where = (r.url || '').replace(/^https?:\/\//, '');
+  $('rvtitle').textContent = !r.url ? 'Not set up'
+    : state === 'connected' ? 'On: reachable from anywhere'
+    : state === 'problem' ? 'Not connected' : status?.running ? 'Connecting…' : 'Set up';
+  $('rvtext').textContent = !r.url ? 'Paired devices reach this phone on the same Wi-Fi or over Tailscale only.'
+    : state === 'problem' ? `${where}: ${r.status.detail}`
+    : status?.running ? where : `${where}. Turn this phone on (above) to connect.`;
+  $('rvtext').className = state === 'problem' ? 'warn' : '';
+  const offers = $('rvoffers');
+  offers.textContent = '';
+  for (const o of r.offers || []) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const use = document.createElement('button');
+    use.textContent = `Use the same server as ${o.name}`;
+    use.onclick = async () => {
+      $('rvmsg').textContent = '';
+      try { showAway(await invoke('phone_rendezvous_use', { hostId: o.host })); setTimeout(refreshAway, 4000); }
+      catch (e) { $('rvmsg').textContent = why(e); }
+    };
+    row.append(use);
+    offers.append(row);
+  }
+}
+const refreshAway = async () => showAway(await invoke('phone_rendezvous').catch(() => ({ url: null, offers: [] })));
+$('rvmanual').onclick = () => { $('rvform').hidden = !$('rvform').hidden; };
+$('rvsave').onclick = async () => {
+  $('rvmsg').textContent = '';
+  try {
+    showAway(await invoke('phone_rendezvous_set', { url: $('rvurl').value, key: $('rvkey').value }));
+    $('rvkey').value = '';
+    setTimeout(refreshAway, 4000);
+  } catch (e) { $('rvmsg').textContent = why(e); }
+};
+$('rvoff').onclick = async () => {
+  $('rvmsg').textContent = '';
+  try { showAway(await invoke('phone_rendezvous_off')); } catch (e) { $('rvmsg').textContent = why(e); }
+};
+
 async function refresh() {
   showStatus(await invoke('phone_host_status'));
+  refreshAway();
   showDevices(await invoke('phone_host_devices'));
   showLog(await invoke('phone_host_log'));
   const battery = await invoke('phone_battery_status').catch(() => 'unknown');

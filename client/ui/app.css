@@ -173,8 +173,11 @@ button.on { background:var(--accent-soft); border-color:transparent; color:var(-
 .note { background:var(--subtle); border:1px solid var(--line); border-radius:12px; padding:12px 14px; font-size:13px; color:var(--dim); margin:2px 0 8px; }
 .note b { color:var(--text); }
 .note .row { margin-top:8px; }
-#pairmsg { color:var(--bad); font-size:14px; margin-top:10px; }
-#pairmsg:empty { display:none; }
+#pairmsg, #rvmsg { color:var(--bad); font-size:14px; margin-top:10px; }
+#pairmsg:empty, #rvmsg:empty { display:none; }
+#rvoffers .row, #away > .row { margin-top:10px; }
+#rvoffers:empty { display:none; }
+#rvtext { overflow-wrap:anywhere; }
 
 /* ── updates ───────────────────────────────────────────────────────────────── */
 .upbox { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:14px 16px; margin-bottom:18px; border-color:var(--accent); }
