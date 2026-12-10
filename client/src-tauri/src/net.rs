@@ -187,6 +187,10 @@ pub async fn time_hello(address: &str, port: u16, fingerprint: &str) -> Result<(
     tokio::time::timeout(limit, exchange).await.map_err(|_| anyhow!("{address} did not answer"))?
 }
 
+/// The most a host's reply may hold. The largest real ones are a piece of a
+/// file (4 MiB) and a copied picture.
+const MAX_REPLY: usize = 64 << 20;
+
 /// One HTTPS request with a body of any kind (`content_type`, if any).
 #[allow(clippy::too_many_arguments)]
 pub async fn request_raw(
@@ -200,6 +204,15 @@ pub async fn request_raw(
     content_type: Option<&str>,
     limit: Duration,
 ) -> Result<Reply> {
+    // These go into the request's first lines as they are, so nothing in them
+    // may end a line or start a new one.
+    let plain = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_graphic());
+    if !method.bytes().all(|b| b.is_ascii_uppercase()) || !plain(method) || !plain(path) || !plain(address) {
+        bail!("not a request this app makes");
+    }
+    if token.is_some_and(|t| !plain(t)) || content_type.is_some_and(|kind| !plain(kind)) {
+        bail!("not a request this app makes");
+    }
     let connector = connector(fingerprint)?;
     let address = address.to_string();
     let exchange = async {
@@ -226,7 +239,12 @@ pub async fn request_raw(
         // closes without close_notify is reported as an error after all the
         // data arrived, so keep what was read, and check below that it is all
         // there.
-        let ended = tls.read_to_end(&mut raw).await.err();
+        // And no more than any reply should be: a host that keeps sending
+        // must not be able to fill this device's memory.
+        let ended = (&mut tls).take(MAX_REPLY as u64 + 1).read_to_end(&mut raw).await.err();
+        if raw.len() > MAX_REPLY {
+            bail!("the reply from the PC was too large");
+        }
         anyhow::Ok((raw, ended))
     };
     let (raw, ended) = tokio::time::timeout(limit, exchange).await.map_err(|_| anyhow!("the PC took too long to answer"))??;
@@ -290,6 +308,15 @@ fn dechunk(mut data: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_request_that_could_smuggle_a_header_is_never_sent() {
+        let ask = |method: &'static str, path: &'static str| request_raw("192.0.2.1", 1, "x", method, path, None, Vec::new(), None, Duration::from_millis(200));
+        for (method, path) in [("GET", "/api/x\r\nx-evil: 1"), ("GET", "/api/x y"), ("GET\r\n", "/api/x"), ("get", "/api/x"), ("GET", "")] {
+            let refused = ask(method, path).await.err().map(|e| e.to_string()).unwrap_or_default();
+            assert_eq!(refused, "not a request this app makes", "{method:?} {path:?}");
+        }
+    }
 
     #[test]
     fn parses_replies() {

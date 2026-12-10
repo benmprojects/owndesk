@@ -9,8 +9,8 @@
 //!   * `audit.log`: one JSON line per security event.
 //!
 //! Elevated processes (the service, its LocalSystem helper, an administrator
-//! terminal) use `%ProgramData%\owndesk`, locked to Administrators and
-//! SYSTEM. An ordinary user's host uses `%LOCALAPPDATA%\owndesk`. Setting
+//! terminal) use `%ProgramData%\owndesk`, owned by and open to Administrators
+//! and SYSTEM only (see `folder.rs`). An ordinary user's host uses `%LOCALAPPDATA%\owndesk`. Setting
 //! `OWNDESK_DATA` overrides both, for testing.
 //!
 //! The phone app shares this file (as `phonehost::store`): there the folder,
@@ -100,7 +100,17 @@ pub fn machine_wide() -> bool {
         && (FORCE_MACHINE_WIDE.load(std::sync::atomic::Ordering::SeqCst) || is_elevated())
 }
 
-/// The data folder, created (and locked down, if machine-wide) on first use.
+/// The Windows host's keeper of the machine-wide folder (`folder::guard`):
+/// it creates the folder closed to everyone but Administrators and SYSTEM, or
+/// closes one that is already there. Set once, before the folder is used.
+static GUARD: OnceLock<fn(&Path)> = OnceLock::new();
+
+#[allow(dead_code)] // the phone app has no such folder
+pub fn set_guard(guard: fn(&Path)) {
+    let _ = GUARD.set(guard);
+}
+
+/// The data folder, created (and closed, if machine-wide) on first use.
 pub fn data_dir() -> &'static Path {
     DATA_DIR.get_or_init(|| {
         if let Some(p) = PLATFORM.get() {
@@ -115,31 +125,14 @@ pub fn data_dir() -> &'static Path {
             let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into());
             PathBuf::from(base).join("owndesk")
         };
-        let new = !dir.exists();
-        let _ = std::fs::create_dir_all(&dir);
-        if new && machine_wide() {
-            lock_down(&dir);
+        if machine_wide()
+            && let Some(guard) = GUARD.get()
+        {
+            guard(&dir);
         }
+        let _ = std::fs::create_dir_all(&dir);
         dir
     })
-}
-
-/// Restricts a folder (and everything created in it) to Administrators and
-/// SYSTEM. The folder holds the host's private key and the device list.
-pub fn lock_down(dir: &Path) {
-    if cfg!(not(windows)) {
-        return;
-    }
-    let _ = std::process::Command::new("icacls")
-        .arg(dir)
-        .args([
-            "/inheritance:r",
-            "/grant:r",
-            "*S-1-5-18:(OI)(CI)F", // SYSTEM
-            "/grant:r",
-            "*S-1-5-32-544:(OI)(CI)F", // Administrators
-        ])
-        .output();
 }
 
 pub fn now_secs() -> u64 {
@@ -177,10 +170,32 @@ pub fn same(a: &[u8], b: &[u8]) -> bool {
 /// Writes a file by writing a temporary copy and renaming it over the old one,
 /// so a crash never leaves a half-written device list.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).with_context(|| format!("could not write {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("could not replace {}", path.display()))?;
-    Ok(())
+    // A name of its own, so two writers at once cannot tear each other's file.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp-{}-{n}", std::process::id()));
+    let written = std::fs::write(&tmp, bytes)
+        .with_context(|| format!("could not write {}", tmp.display()))
+        .and_then(|_| std::fs::rename(&tmp, path).with_context(|| format!("could not replace {}", path.display())));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// Held while a file in the data folder is read, changed and written back, so
+/// that two programs (or two requests) doing so at once take turns instead of
+/// one undoing the other. Released when dropped.
+pub fn lock(name: &str) -> Result<std::fs::File> {
+    let path = data_dir().join(format!("{name}.lock"));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("could not open {}", path.display()))?;
+    file.lock().with_context(|| format!("could not lock {}", path.display()))?;
+    Ok(file)
 }
 
 // ── DPAPI ───────────────────────────────────────────────────────────────────
@@ -293,8 +308,25 @@ pub fn load_devices() -> Vec<Device> {
         .unwrap_or_default()
 }
 
-pub fn save_devices(devices: &[Device]) -> Result<()> {
+fn save_devices(devices: &[Device]) -> Result<()> {
     write_atomic(&devices_path(), &serde_json::to_vec_pretty(devices)?)
+}
+
+/// Changes the device list as one step: read, change, save, with nobody else
+/// able to save in between. (Without this, a sign-in noting "last seen" at the
+/// moment a device is removed could write the removed device back.) Nothing is
+/// saved if `change` fails, or if the list is there but cannot be read: an
+/// unreadable list must not be replaced by an empty one.
+pub fn update_devices<T>(change: impl FnOnce(&mut Vec<Device>) -> Result<T>) -> Result<T> {
+    let _turn = lock("devices")?;
+    let mut devices: Vec<Device> = match std::fs::read(devices_path()) {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("the device list is damaged")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e).context("could not read the device list"),
+    };
+    let out = change(&mut devices)?;
+    save_devices(&devices)?;
+    Ok(out)
 }
 
 pub fn find_device(id: &str) -> Option<Device> {
@@ -370,6 +402,35 @@ pub fn take_pairing(code: &str) -> Option<Perms> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writers_at_once_never_tear_a_file() {
+        let dir = std::env::temp_dir().join(format!("owndesk-store-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("list.json");
+        let writers: Vec<_> = (0..8u8)
+            .map(|n| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let whole = vec![b'a' + n; 20_000];
+                    for _ in 0..50 {
+                        // Another writer's rename may be in the way for a moment; a torn file never is.
+                        let _ = write_atomic(&path, &whole);
+                        if let Ok(read) = std::fs::read(&path) {
+                            assert!(read.len() == 20_000 && read.iter().all(|b| *b == read[0]), "a torn file was seen");
+                        }
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["list.json"], "temporary files were left behind");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn device_ids_are_stable_and_short() {

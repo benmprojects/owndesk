@@ -74,6 +74,9 @@
   #picker p { color:var(--dim); margin:2px 0 0; }
   #pairbox { padding:16px; margin-bottom:14px; }
   #pairbox label { display:block; color:var(--dim); font-size:13px; font-weight:500; margin-bottom:6px; }
+  /* Shown only in a browser, which cannot check the PC's certificate the way the app does. */
+  #pairbox .browsernote { margin-top:10px; }
+  #toolrow .browsernote { flex-basis:100%; margin:0; font-size:12.5px; }
   .row { display:flex; gap:8px; }
   .row input { flex:1; }
   #toolrow { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; margin-bottom:16px; }
@@ -300,6 +303,7 @@
       <input id="devname" maxlength="48" autocomplete="off" spellcheck="false">
       <button id="pairbtn" class="primary">Pair</button>
     </div>
+    <p class="hint browsernote" hidden>In a browser, OwnDesk can't confirm this is really your PC as firmly as the OwnDesk app can. On a network you don't trust, use the app.</p>
   </div>
   <div id="toolrow" hidden>
     <div id="who"></div>
@@ -309,6 +313,7 @@
       <button id="soundpick" class="ghost soundbtn" title="Sound from the PC, in every OwnDesk window on this device"></button>
       <button id="forget" class="ghost" title="Remove this PC's pairing from this browser"><svg class="i"><use href="#i-trash"/></svg>Forget this PC</button>
     </div>
+    <p class="hint browsernote" hidden>In a browser, OwnDesk can't confirm this is really your PC as firmly as the OwnDesk app can. On a network you don't trust, use the app.</p>
   </div>
   <div class="pickbar">
     <div id="picktabs" class="seg" hidden>
@@ -409,7 +414,9 @@
 <script>
 const $ = id => document.getElementById(id);
 const list = $('list'), msg = $('msg');
-const ico = name => `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+// The result is set as innerHTML, so only a plain icon name gets through: a
+// name from anywhere else (the PC, say) can never turn into markup.
+const ico = name => /^[a-z0-9-]+$/.test(name) ? `<svg class="i" aria-hidden="true"><use href="#i-${name}"/></svg>` : '';
 // On Android the status and navigation bars follow the page: light or dark
 // with the device's setting, dark while streaming.
 const darkScheme = matchMedia('(prefers-color-scheme: dark)');
@@ -444,6 +451,9 @@ let identity = null, token = null;
 const native = window.__TAURI__?.core || null;
 const query = new URLSearchParams(location.search);
 const nativeHost = native && query.get('host');
+// A browser cannot see the PC's certificate, so it cannot hold the PC to the
+// one it paired with the way the app does. Say so, plainly, where it matters.
+if (!native) for (const n of document.querySelectorAll('.browsernote')) n.hidden = false;
 // The desktop app opens each remote app in a window of its own
 // (`index.html?host=<id>&open=<window id>&kind=window&title=…`).
 const desktopApp = !!native && !/Android|iPhone|iPad/.test(navigator.userAgent);
@@ -487,9 +497,6 @@ async function call(path, body, authed) {
   return r.json();
 }
 
-function describePerms(p) {
-  return [p.control ? 'control' : 'view only', p.unattended ? 'unattended' : 'the PC asks first'].join(', ');
-}
 // This device's name and what the PC lets it do, as chips.
 function showWho(r) {
   who.textContent = '';
@@ -882,11 +889,15 @@ function teardown() {
   video.srcObject = null;
   soundEl.srcObject = null;
   lastBytes = lastFrames = 0;
+  hostInfo = null; // the last stream's figures say nothing about the next one
 }
 
 function leave(reason) {
   teardown();
   current = null;
+  // Before the app-window note as well: the phone's buttons and PIN pad sit
+  // above it, and with no connection they do nothing.
+  hidePhone();
   if (appEntry) {
     // An app window stays open and says what happened, with a way back.
     note(typeof reason === 'string' ? reason : 'Disconnected.', true);
@@ -898,7 +909,6 @@ function leave(reason) {
   stage.style.display = 'none';
   picker.style.display = '';
   setBars(darkScheme.matches);
-  hidePhone();
   msg.textContent = typeof reason === 'string' ? reason : '';
   loadWindows().then(() => { if (typeof reason === 'string') msg.textContent = reason; });
 }
@@ -1469,8 +1479,17 @@ async function fetchIcons() {
 // Starts an app, then waits for its new window. `say` shows progress.
 async function launchApp(a, say) {
   say(`Starting ${a.name}…`);
-  let before = new Set();
-  try { before = new Set((await api('/api/windows')).map(keyOf)); } catch {}
+  // Without the list of what was open before, every window would look new
+  // and the most recent one would be opened in place of this app. Try twice,
+  // then stop before starting anything.
+  let before = null, why = null;
+  for (let i = 0; i < 2 && !before; i++) {
+    try { before = new Set((await api('/api/windows')).map(keyOf)); } catch (e) { why = e; }
+  }
+  if (!before) {
+    say(`${a.name} was not started: the PC's open windows could not be listed${why?.message ? ` (${why.message})` : ''}. Try again.`);
+    return null;
+  }
   try { await api('/api/launch', { method: 'POST', body: JSON.stringify({ id: a.id }) }); }
   catch (e) { say(e.message); return null; }
   for (let i = 0; i < 15; i++) {
@@ -1690,6 +1709,8 @@ window.addEventListener('pagehide', () => {
 // The app does the work over the pinned connection (transfer.rs); this page
 // starts and stops the clipboard watcher and shows offers and progress. Only
 // in the owndesk app: a browser viewer has neither.
+// `busy` is false, or the direction ('up' or 'down') of the transfer this
+// window started.
 let perms = null, watching = false, busy = false, xferTimer = null;
 const xfer = $('xfer'), xferText = $('xfertext'), xferRow = $('xferrow'), dropzone = $('dropzone');
 const plain = err => String(err?.message ?? err).replace(/^\d+ /, '');
@@ -1740,7 +1761,7 @@ function stopTransfers() {
 async function sendFiles(paths) {
   if (busy || !current) return;
   if (!(perms?.files && perms?.control)) return showXfer('This device isn\'t allowed to send files to this PC.', [], null, 5000);
-  busy = true;
+  busy = 'up';
   try {
     const r = await native.invoke('send_files', { hostId: nativeHost, paths: paths || null });
     if (r.cancelled) hideXfer();
@@ -1754,7 +1775,7 @@ async function sendFiles(paths) {
 }
 async function getFiles(offer) {
   if (busy) return;
-  busy = true;
+  busy = 'down';
   showXfer('Getting the files…', [], 0);
   try {
     const r = await native.invoke('get_files', { hostId: nativeHost, seq: offer.seq, files: offer.files });
@@ -1790,9 +1811,14 @@ if (nativeHost) {
     showXfer(`Copied on the PC: ${what} (${fmtSize(total)})` + (p.folders ? '. Folders are left out.' : ''),
       [['Get', () => getFiles(p)], ['Not now', hideXfer]]);
   });
+  // Every window open on this PC hears these. Only the window that started a
+  // transfer shows it; in the others it would replace, and at the end dismiss,
+  // whatever their own panel was showing. Each event names the window that
+  // asked; the direction check covers an app too old to say.
+  const myWindow = window.__TAURI__?.window?.getCurrentWindow?.().label || '';
   listen?.('transfer', ({ payload: p }) => {
-    if (p.hostId !== nativeHost) return;
-    if (p.finished || p.failed) { if (!busy) hideXfer(); return; } // the window that asked shows the outcome
+    if (p.hostId !== nativeHost || p.dir !== busy || (p.window && myWindow && p.window !== myWindow)) return;
+    if (p.finished || p.failed) return; // sendFiles and getFiles show the outcome
     const count = p.count > 1 ? ` (${p.index + 1} of ${p.count})` : '';
     showXfer(`${p.dir === 'up' ? 'Sending' : 'Getting'} ${p.name}${count}: ${fmtSize(p.done)} of ${fmtSize(p.size)}`, [], p.size ? p.done / p.size : 1);
   });
@@ -2042,25 +2068,35 @@ function describeStream(m) {
 }
 function describeHttps(h) {
   if (!h) return [];
+  // The check itself could not run. That is not a good result, and not the PC
+  // failing to answer either: no level, meaning "not known".
+  if (h.failed) return [['Connection', `Could not be checked${typeof h.failed === 'string' ? `: ${h.failed}` : ''}.`, null]];
   if (h.connect_ms == null) return [['Connection', h.address === 'rendezvous' ? 'The PC did not answer through the rendezvous server.' : `The PC did not answer at ${h.address}.`, 2]];
   const level = h.connect_ms <= 30 ? 0 : h.connect_ms <= 80 ? 1 : 2;
   const where = h.address === 'rendezvous' ? 'Through the rendezvous server' : `To ${h.address} over ${NET_NAMES[h.network] || h.network}`;
   return [['Connection', `${where}: connecting takes ${h.connect_ms} ms, the secure handshake ${h.tls_ms} ms, and the PC answers in ${h.reply_ms} ms.` +
     (h.failures ? ` ${h.failures} of 5 tries failed.` : ''), h.failures ? 2 : level]];
 }
+// The verdict's level is null when it is not known: a check could not run, or
+// nothing was measured at all. Neither is ever reported as good.
 function verdictOf(rows) {
-  const worst = rows.reduce((w, r) => Math.max(w, r[2]), 0);
-  const poor = rows.filter(r => r[2] === worst && worst > 0).map(r => r[0].toLowerCase());
+  const known = rows.filter(r => r[2] != null);
+  const unchecked = rows.filter(r => r[2] == null).map(r => r[0].toLowerCase());
+  const gap = `the ${unchecked.join(' and ')} could not be checked`;
+  if (!known.length) return [null, unchecked.length ? `Not known: ${gap}.` : 'Not known: nothing could be measured.'];
+  const worst = known.reduce((w, r) => Math.max(w, r[2]), 0);
+  const poor = known.filter(r => r[2] === worst && worst > 0).map(r => r[0].toLowerCase());
   const text = worst === 0 ? 'Good: nothing here should get in the way.'
     : worst === 1 ? `Fair: usable, but watch the ${poor.join(' and ')}.`
     : `Poor: expect lag or stutters, mostly from the ${poor.join(' and ')}.`;
-  return [worst, text];
+  if (!unchecked.length) return [worst, text];
+  return worst === 0 ? [null, `Incomplete: what was measured looks good, but ${gap}.`] : [worst, `${text} Also, ${gap}.`];
 }
 function rowsHtml(rows) {
   const box = document.createElement('div'); box.className = 'linkrows';
   for (const [label, text, level] of rows) {
     box.append(Object.assign(document.createElement('b'), { textContent: label }));
-    box.append(Object.assign(document.createElement('span'), { textContent: text, className: level ? `l${level}` : '' }));
+    box.append(Object.assign(document.createElement('span'), { textContent: text, className: level == null ? 'l1' : level ? `l${level}` : '' }));
   }
   return box;
 }
@@ -2096,7 +2132,8 @@ async function linkCheck() {
       await window.__TAURI__.event.emit('link-ask', { hostId: nativeHost });
       gathering = new Promise(r => setTimeout(() => { stop(); r(found); }, 6500));
     }
-    const https = nativeHost ? native.invoke('link_probe', { hostId: nativeHost }).catch(() => null) : Promise.resolve(null);
+    // A probe that fails is kept as a failure, so the report can say so.
+    const https = nativeHost ? native.invoke('link_probe', { hostId: nativeHost }).catch(e => ({ failed: plain(e) || true })) : Promise.resolve(null);
     const measured = (await Promise.all(streams)).filter(Boolean).concat(gathering ? await gathering : []);
     const probe = await https;
     const report = { time: Date.now(), host: identity?.host || document.title, https: probe, streams: measured };
@@ -2114,14 +2151,16 @@ function showReport(report) {
   const [level, text] = verdictOf(all);
   report.verdict = level;
   report.summary = text;
-  linkBody.append(Object.assign(document.createElement('div'), { className: `verdict l${level}`, textContent: text }));
+  linkBody.append(Object.assign(document.createElement('div'), { className: level == null ? 'verdict' : `verdict l${level}`, textContent: text }));
   if (report.https) linkBody.append(rowsHtml(describeHttps(report.https)));
   for (const m of report.streams) {
     if (report.streams.length > 1 || !current) linkBody.append(Object.assign(document.createElement('h3'), { textContent: m.title }));
     linkBody.append(rowsHtml(describeStream(m)));
   }
   if (!report.streams.length) linkBody.append(Object.assign(document.createElement('p'), { className: 'hint',
-    textContent: 'Nothing is streaming, so only the connection was checked. Open a screen or an app window to check the picture too.' }));
+    textContent: report.https && !report.https.failed
+      ? 'Nothing is streaming, so only the connection was checked. Open a screen or an app window to check the picture too.'
+      : 'Nothing is streaming. Open a screen or an app window to check the picture.' }));
   linkBtns.append(Object.assign(document.createElement('button'), { textContent: 'Check again', onclick: () => linkCheck() }));
   if (nativeHost) linkBtns.append(Object.assign(document.createElement('button'), { textContent: 'Earlier checks', onclick: showHistory }));
   linkBtns.append(Object.assign(document.createElement('button'), { textContent: 'Close', onclick: closeLink }));
@@ -2137,7 +2176,7 @@ async function showHistory() {
       const s = r.streams?.[0] || {};
       const tr = document.createElement('tr');
       const route = s.route || r.https?.network;
-      for (const text of [whenText(r.time), ['Good', 'Fair', 'Poor'][r.verdict] ?? '', NET_NAMES[route] || '',
+      for (const text of [whenText(r.time), ['Good', 'Fair', 'Poor'][r.verdict] ?? 'Not known', NET_NAMES[route] || '',
         s.rttMs != null ? `${s.rttMs} ms` : r.https?.connect_ms != null ? `${r.https.connect_ms} ms` : '',
         s.lossPct != null ? `${s.lossPct}%` : '', s.fps != null ? `${s.fps}/s` : '']) tr.append(Object.assign(document.createElement('td'), { textContent: text }));
       tr.onclick = () => showReport(r);

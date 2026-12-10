@@ -70,9 +70,17 @@ impl Event {
     }
 }
 
+/// `audit.log` is moved to `audit.log.1` (replacing the last one) when it
+/// reaches this size, so there are always between one and two of these kept.
+const LOG_LIMIT: u64 = 4 * 1024 * 1024;
+
 pub fn record(event: Event, detail: &str) {
     let line = serde_json::json!({ "time": store::now_secs(), "event": format!("{event:?}"), "detail": detail });
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(store::data_dir().join("audit.log")) {
+    let path = store::data_dir().join("audit.log");
+    if std::fs::metadata(&path).is_ok_and(|log| log.len() >= LOG_LIMIT) {
+        let _ = std::fs::rename(&path, path.with_extension("log.1"));
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(file, "{line}");
     }
     if std::env::var_os("OWNDESK_QUIET").is_none() {

@@ -46,10 +46,15 @@ pub fn sha256(bytes: &[u8]) -> Vec<u8> {
 }
 
 fn write_atomic(path: &PathBuf, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    // A name of its own, so two writers at once cannot tear each other's file.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp-{}-{n}", std::process::id()));
+    let written = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(written?)
 }
 
 // ── key protection ──────────────────────────────────────────────────────────
@@ -106,6 +111,12 @@ impl Identity {
         let path = dir().join("identity.bin");
         let pkcs8 = match std::fs::read(&path) {
             Ok(sealed) => unprotect(&sealed).context("could not unlock this device's key")?,
+            // Only when there is no key yet. A key that is there but could not
+            // be read just now (a scan, a lock, a permissions slip) must not be
+            // replaced: every pairing hangs off it.
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("could not read this device's key ({})", path.display()));
+            }
             Err(_) => {
                 let rng = ring::rand::SystemRandom::new();
                 let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).map_err(|_| anyhow!("could not make a key"))?;
@@ -201,8 +212,22 @@ pub fn load_hosts() -> Vec<Host> {
     std::fs::read(hosts_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
-pub fn save_hosts(hosts: &[Host]) -> Result<()> {
-    write_atomic(&hosts_path(), &serde_json::to_vec_pretty(hosts)?)
+/// Changes the paired list as one step: read, change, save. Windows of the
+/// app share one list, and two changes at once (a sign-in noting its address
+/// while another window pairs or forgets a PC) must not undo each other.
+/// Nothing is saved if the list is there but cannot be read: an unreadable
+/// list must not be replaced by an empty one.
+pub fn change_hosts<T>(change: impl FnOnce(&mut Vec<Host>) -> T) -> Result<T> {
+    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut hosts: Vec<Host> = match std::fs::read(hosts_path()) {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("the list of paired PCs is damaged")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e).context("could not read the list of paired PCs"),
+    };
+    let out = change(&mut hosts);
+    write_atomic(&hosts_path(), &serde_json::to_vec_pretty(&hosts)?)?;
+    Ok(out)
 }
 
 pub fn find_host(id: &str) -> Result<Host> {
@@ -210,12 +235,14 @@ pub fn find_host(id: &str) -> Result<Host> {
 }
 
 pub fn update_host(id: &str, change: impl FnOnce(&mut Host)) -> Result<()> {
-    let mut hosts = load_hosts();
-    if let Some(host) = hosts.iter_mut().find(|h| h.id == id) {
-        change(host);
-        save_hosts(&hosts)?;
+    if !load_hosts().iter().any(|h| h.id == id) {
+        return Ok(()); // forgotten meanwhile: nothing to change, nothing to write
     }
-    Ok(())
+    change_hosts(|hosts| {
+        if let Some(host) = hosts.iter_mut().find(|h| h.id == id) {
+            change(host);
+        }
+    })
 }
 
 pub fn now_secs() -> u64 {

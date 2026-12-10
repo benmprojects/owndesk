@@ -37,11 +37,11 @@ use store::{Host, Identity};
 static SESSIONS: Mutex<Option<HashMap<String, (String, String)>>> = Mutex::new(None);
 
 fn session(host: &str) -> Option<(String, String)> {
-    SESSIONS.lock().unwrap().as_ref()?.get(host).cloned()
+    SESSIONS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(host).cloned()
 }
 
 fn set_session(host: &str, token: Option<(String, String)>) {
-    let mut guard = SESSIONS.lock().unwrap();
+    let mut guard = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
     let map = guard.get_or_insert_with(HashMap::new);
     match token {
         Some(t) => {
@@ -161,7 +161,7 @@ fn known_servers() -> Vec<(String, String)> {
 /// was paired with still the only one accepted.
 async fn server_online(fingerprint: &str) -> bool {
     static SEEN: Mutex<Option<HashMap<String, (std::time::Instant, bool)>>> = Mutex::new(None);
-    if let Some((when, online)) = SEEN.lock().unwrap().as_ref().and_then(|m| m.get(fingerprint)).copied() {
+    if let Some((when, online)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(fingerprint)).copied() {
         if when.elapsed() < Duration::from_secs(60) {
             return online;
         }
@@ -185,7 +185,7 @@ async fn server_online(fingerprint: &str) -> bool {
     })
     .await
     .unwrap_or(false);
-    SEEN.lock().unwrap().get_or_insert_with(HashMap::new).insert(fingerprint.to_string(), (std::time::Instant::now(), online));
+    SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(fingerprint.to_string(), (std::time::Instant::now(), online));
     online
 }
 
@@ -313,10 +313,12 @@ async fn pair(link: String, device_name: String) -> Result<HostView, String> {
                     rendezvous: data.get("rendezvous").and_then(store::Rendezvous::from_reply).or(from_link),
                     os: None,
                 };
-                let mut hosts = store::load_hosts();
-                hosts.retain(|h| h.id != host.id);
-                hosts.push(host.clone());
-                store::save_hosts(&hosts).map_err(err0)?;
+                let paired = host.clone();
+                store::change_hosts(|hosts| {
+                    hosts.retain(|h| h.id != paired.id);
+                    hosts.push(paired);
+                })
+                .map_err(err0)?;
                 let _ = store::set_device_name(&device_name);
                 return Ok(host.into());
             }
@@ -444,9 +446,7 @@ fn rename_host(host_id: String, name: String) -> Result<(), String> {
 #[tauri::command]
 fn forget_host(host_id: String) -> Result<(), String> {
     set_session(&host_id, None);
-    let mut hosts = store::load_hosts();
-    hosts.retain(|h| h.id != host_id);
-    store::save_hosts(&hosts).map_err(err0)
+    store::change_hosts(|hosts| hosts.retain(|h| h.id != host_id)).map_err(err0)
 }
 
 /// Looks for a QR code in a greyscale picture (webcam frame or image file).
@@ -492,6 +492,13 @@ pub fn run() {
         // The phone host comes back on if it was on.
         phonehost::start_if_enabled();
         Ok(())
+    });
+    // Files dropped on a window are the only paths the page may ask to send.
+    #[cfg(desktop)]
+    let builder = builder.on_window_event(|window, event| {
+        if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+            transfer::dropped(window.label(), paths);
+        }
     });
     // Desktop only: each remote app in a window of its own.
     #[cfg(desktop)]

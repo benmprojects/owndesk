@@ -120,8 +120,11 @@ object Bridge {
         Log.i(TAG, "bridge closed: ${e.message}")
       }
       synchronized(lock) { out = null }
+      // The link is gone, and any session with it: stop everything that
+      // records the phone (picture and sound), and keep nothing of the session.
       Streamer.stop()
-      OwnDeskAccessibility.instance?.let { a -> a.input(JSONObject().put("t", "forget")); a.setBlackout(false) }
+      AudioCapture.stop()
+      OwnDeskAccessibility.instance?.sessionEnded()
       if (wanted == null) return
       Thread.sleep(1000)
     }
@@ -185,18 +188,18 @@ object Bridge {
       "start" -> Streamer.start(context)
       "stop" -> {
         Streamer.stop()
-        OwnDeskAccessibility.instance?.let { a ->
-          a.input(JSONObject().put("t", "forget"))
-          a.setBlackout(false)
-        }
+        AudioCapture.stop()
+        OwnDeskAccessibility.instance?.sessionEnded()
       }
       "blackout" -> OwnDeskAccessibility.instance?.setBlackout(message.optBoolean("on"))
       "keyframe" -> Streamer.keyframe()
       "smooth" -> Projection.request(context)
       "input" -> OwnDeskAccessibility.instance?.input(message.getJSONObject("e"))
       "wake" -> {
-        OwnDeskAccessibility.instance?.remoteWake = android.os.SystemClock.uptimeMillis()
-        WakeActivity.wake(context, unlock = message.optBoolean("unlock"))
+        // The Accessibility service may refuse (just after the screen went
+        // off under the black screen: see remoteWaking).
+        val service = OwnDeskAccessibility.instance
+        if (service == null || service.remoteWaking()) WakeActivity.wake(context, unlock = message.optBoolean("unlock"))
       }
       "state" -> sendState()
       "sound" -> {

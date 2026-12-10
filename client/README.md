@@ -179,11 +179,12 @@ turns it on and manages it.
   devices' names and permissions, the rendezvous server's address and state.
   Ordinary users can read that file but not change it. It holds no keys.
 - **What the page changes** needs administrator approval each time. The app
-  starts `owndesk-host.exe app-do <port> <token>` elevated (Windows shows its
+  starts `owndesk-host.exe app-do <port>` elevated (Windows shows its
   prompt). The host program connects back to a localhost port the app opened,
-  proves it is the one just started with the one-time token, takes one
-  request and answers it. A pairing link or a server key travels over that
-  connection only: not on a command line, not in a file.
+  takes one request and answers it. The app answers only the connection that
+  Windows says belongs to the program it just started, and ignores any other.
+  A pairing link or a server key travels over that connection only: not on a
+  command line, not in a file.
 - **Turning on** copies the host to `owndesk.exe` in the same folder and
   installs the service from that copy, so the installer never has to replace
   a running program. The service then follows the app's copy: after an app

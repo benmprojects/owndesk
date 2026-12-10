@@ -161,7 +161,7 @@ pub type Done = mpsc::Sender<&'static str>;
 
 /// The devices with a session streaming now.
 pub fn active_owners() -> Vec<String> {
-    let mut owners: Vec<String> = ACTIVE.lock().unwrap().iter().map(|a| a.device_id.clone()).collect();
+    let mut owners: Vec<String> = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|a| a.device_id.clone()).collect();
     owners.sort();
     owners.dedup();
     owners
@@ -169,7 +169,7 @@ pub fn active_owners() -> Vec<String> {
 
 /// Ends the sessions that `which` picks, telling each viewer `why`.
 fn end_where(which: impl Fn(&Active) -> bool, why: &'static str) {
-    let mut active = ACTIVE.lock().unwrap();
+    let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
     active.retain(|a| {
         if which(a) {
             let _ = a.done.try_send(why);
@@ -215,7 +215,7 @@ static BARS: Mutex<Vec<(String, usize, Option<Box<dyn Send>>)>> = Mutex::new(Vec
 struct BarHold(String);
 
 fn hold_bar(owner: &Owner) -> BarHold {
-    let mut bars = BARS.lock().unwrap();
+    let mut bars = BARS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(entry) = bars.iter_mut().find(|(id, ..)| *id == owner.device_id) {
         entry.1 += 1;
     } else {
@@ -234,7 +234,7 @@ fn hold_bar(owner: &Owner) -> BarHold {
 impl Drop for BarHold {
     fn drop(&mut self) {
         let finished = {
-            let mut bars = BARS.lock().unwrap();
+            let mut bars = BARS.lock().unwrap_or_else(|e| e.into_inner());
             let Some(at) = bars.iter().position(|(id, ..)| *id == self.0) else { return };
             bars[at].1 -= 1;
             (bars[at].1 == 0).then(|| bars.remove(at))
@@ -337,7 +337,7 @@ impl PeerConnectionEventHandler for Handler {
     }
 
     async fn on_data_channel(&self, channel: Arc<dyn DataChannel>) {
-        *self.channel.lock().unwrap() = Some(Arc::clone(&channel));
+        *self.channel.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&channel));
         let input = Arc::clone(&self.input);
         let control = self.control;
         let done = self.done.clone();
@@ -347,7 +347,13 @@ impl PeerConnectionEventHandler for Handler {
                 match event {
                     DataChannelEvent::OnMessage(message) => {
                         if std::env::var_os("OWNDESK_LOG_INPUT").is_some() {
-                            eprintln!("input: {}", String::from_utf8_lossy(&message.data));
+                            // The kind of message only, never what it holds:
+                            // these carry live keystrokes, passwords included.
+                            let kind = serde_json::from_slice::<serde_json::Value>(&message.data)
+                                .ok()
+                                .and_then(|value| value["t"].as_str().map(str::to_string))
+                                .unwrap_or_else(|| "?".into());
+                            eprintln!("input: {kind} ({} bytes)", message.data.len());
                         }
                         // The viewer is leaving: end now rather than waiting
                         // to notice the connection has gone.
@@ -368,7 +374,7 @@ impl PeerConnectionEventHandler for Handler {
                         }
                         match serde_json::from_slice::<input::InputEvent>(&message.data) {
                             Ok(event) => {
-                                if let Some(input) = input.lock().unwrap().as_ref() {
+                                if let Some(input) = input.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                                     let _ = input.send(event);
                                 }
                             }
@@ -403,7 +409,7 @@ struct SoundClaim(String, u32);
 
 impl Drop for SoundClaim {
     fn drop(&mut self) {
-        SOUND_TAKEN.lock().unwrap().retain(|(d, p)| !(*d == self.0 && *p == self.1));
+        SOUND_TAKEN.lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, p)| !(*d == self.0 && *p == self.1));
     }
 }
 
@@ -418,7 +424,7 @@ async fn start_sound(source: Source, device: &str) -> Result<(audio::Capture, mp
         }
     };
     {
-        let mut taken = SOUND_TAKEN.lock().unwrap();
+        let mut taken = SOUND_TAKEN.lock().unwrap_or_else(|e| e.into_inner());
         if taken.iter().any(|(d, p)| d == device && *p == pid) {
             return Err("This app's sound is already playing in its other window.".into());
         }
@@ -628,7 +634,7 @@ pub async fn create(
         |a| a.device_id == owner.device_id && a.source == source_key,
         "This was opened again in another window.",
     );
-    ACTIVE.lock().unwrap().push(Active {
+    ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).push(Active {
         done: done_tx.clone(),
         device_id: owner.device_id.clone(),
         source: source_key,
@@ -727,7 +733,7 @@ pub async fn create(
                         let Source::Window(hwnd) = source else { continue };
                         let title = tokio::task::spawn_blocking(move || window_title(hwnd)).await.unwrap_or_default();
                         if title != last_title && !title.trim().is_empty() {
-                            let open = channel.lock().unwrap().clone();
+                            let open = channel.lock().unwrap_or_else(|e| e.into_inner()).clone();
                             if let Some(open) = open {
                                 let notice = serde_json::json!({ "t": "title", "s": title }).to_string();
                                 if open.send_text(&notice).await.is_ok() {
@@ -747,7 +753,7 @@ pub async fn create(
                             "sound": sound.is_some(),
                         });
                         (frames_sent, counted_since) = (0, Instant::now());
-                        let open = channel.lock().unwrap().clone();
+                        let open = channel.lock().unwrap_or_else(|e| e.into_inner()).clone();
                         if let Some(open) = open {
                             let _ = open.send_text(&notice.to_string()).await;
                         }
@@ -772,7 +778,7 @@ pub async fn create(
                             }
                             Err(why) => serde_json::json!({ "t": "sound", "on": false, "why": why }),
                         };
-                        let open = channel.lock().unwrap().clone();
+                        let open = channel.lock().unwrap_or_else(|e| e.into_inner()).clone();
                         if let Some(open) = open {
                             let _ = open.send_text(&notice.to_string()).await;
                         }
@@ -826,11 +832,11 @@ pub async fn create(
                 &format!("\"{}\" ({}) {}: {}", owner.name, owner.device_id, source.describe(), why.trim_end_matches('.')),
             );
         }
-        ACTIVE.lock().unwrap().retain(|a| !a.done.same_channel(&mine));
+        ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|a| !a.done.same_channel(&mine));
         // Stop the input thread once it has applied what is queued.
-        input_slot.lock().unwrap().take();
+        input_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
         // Tell the viewer why, so it doesn't sit on a frozen picture.
-        let open = channel.lock().unwrap().take();
+        let open = channel.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(open) = open {
             let notice = serde_json::json!({ "t": "end", "why": why }).to_string();
             if open.send_text(&notice).await.is_ok() {

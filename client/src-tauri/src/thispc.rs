@@ -5,8 +5,11 @@
 //! status file the running host keeps (readable without special rights). What
 //! it changes goes through `owndesk-host.exe app-do`, started elevated: Windows
 //! asks the person to approve, the host program connects back to a localhost
-//! port this app opened, proves it is the one just started (a one-time token),
-//! takes one request and answers it. See `src/appctl.rs` in the host.
+//! port this app opened, takes one request and answers it. Any program on the
+//! PC can connect to a localhost port, so the app answers only the connection
+//! that Windows says belongs to the program it just started. Nothing secret
+//! goes on that program's command line, which other programs can read. See
+//! `src/appctl.rs` in the host.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
@@ -113,15 +116,15 @@ fn ask_host(request: &Value) -> Result<Value, String> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|e| fail(0, e))?;
     let port = listener.local_addr().map_err(|e| fail(0, e))?.port();
     listener.set_nonblocking(true).map_err(|e| fail(0, e))?;
-    let token = store::b64(&ring::rand::generate::<[u8; 24]>(&ring::rand::SystemRandom::new()).map_err(|_| fail(0, "no random numbers"))?.expose());
 
-    elevate(&program, &format!("app-do {port} {token}"))?;
+    let host = elevate(&program, &format!("app-do {port}"))?;
 
     // The person has up to two minutes to answer the Windows prompt.
     let deadline = Instant::now() + Duration::from_secs(120);
     let stream = loop {
         match listener.accept() {
-            Ok((stream, peer)) if peer.ip().is_loopback() => break stream,
+            Ok((stream, peer)) if peer.ip().is_loopback() && connection_owner(peer.port(), port) == Some(host) => break stream,
+            // Something else on this PC: hang up and keep waiting for the host.
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 if Instant::now() > deadline {
@@ -136,29 +139,83 @@ fn ask_host(request: &Value) -> Result<Value, String> {
     stream.set_read_timeout(Some(Duration::from_secs(90))).map_err(|e| fail(0, e))?;
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| fail(0, e))?);
     let mut line = String::new();
-    reader.read_line(&mut line).map_err(|e| fail(0, e))?;
-    if line.trim() != token {
-        return Err(fail(0, "Something else answered instead of the host."));
-    }
     let mut stream = stream;
     writeln!(stream, "{request}").map_err(|e| fail(0, e))?;
-    line.clear();
     reader.read_line(&mut line).map_err(|e| fail(0, format!("the host did not answer: {e}")))?;
     let reply: Value = serde_json::from_str(&line).map_err(|_| fail(0, "the host did not answer"))?;
     if reply["ok"] == true { Ok(reply) } else { Err(fail(0, reply["error"].as_str().unwrap_or("the host refused"))) }
 }
 
-/// Starts `program` with administrator rights; Windows shows its approval prompt.
-fn elevate(program: &std::path::Path, arguments: &str) -> Result<(), String> {
-    use windows::Win32::UI::Shell::ShellExecuteW;
+/// Starts `program` with administrator rights; Windows shows its approval
+/// prompt. Returns the new program's process id.
+fn elevate(program: &std::path::Path, arguments: &str) -> Result<u32, String> {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
+    use windows::Win32::System::Threading::GetProcessId;
+    use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
     use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
-    use windows::core::{HSTRING, w};
-    let started = unsafe { ShellExecuteW(None, w!("runas"), &HSTRING::from(program.as_os_str()), &HSTRING::from(arguments), None, SW_HIDE) };
-    // Above 32 means it started; otherwise the value is an error code.
-    match started.0 as usize {
-        n if n > 32 => Ok(()),
-        // 5: the prompt was answered No (or closed).
-        5 => Err(fail(0, "Administrator approval was not given, so nothing was changed.")),
-        n => Err(fail(0, format!("Windows could not start the host program (code {n})."))),
+    use windows::core::{HSTRING, PCWSTR, w};
+    let (file, parameters) = (HSTRING::from(program.as_os_str()), HSTRING::from(arguments));
+    let mut start = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(parameters.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    if let Err(e) = unsafe { ShellExecuteExW(&mut start) } {
+        // The prompt was answered No (or closed).
+        return Err(if e.code() == ERROR_CANCELLED.to_hresult() {
+            fail(0, "Administrator approval was not given, so nothing was changed.")
+        } else {
+            fail(0, format!("Windows could not start the host program ({e})."))
+        });
+    }
+    if start.hProcess.is_invalid() {
+        return Err(fail(0, "Windows did not say which program it started, so nothing was changed."));
+    }
+    let id = unsafe { GetProcessId(start.hProcess) };
+    let _ = unsafe { CloseHandle(start.hProcess) };
+    if id == 0 { Err(fail(0, "Windows did not say which program it started, so nothing was changed.")) } else { Ok(id) }
+}
+
+/// The process that owns the far end of a localhost connection to `my_port`
+/// (the end that came from `peer_port`), as Windows records it.
+fn connection_owner(peer_port: u16, my_port: u16) -> Option<u32> {
+    use windows::Win32::NetworkManagement::IpHelper::{GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_CONNECTIONS};
+    const IPV4: u32 = 2; // AF_INET
+    const LOCALHOST: u32 = u32::from_le_bytes([127, 0, 0, 1]);
+    let port = |raw: u32| u16::from_be(raw as u16);
+    unsafe {
+        let mut bytes = 0u32;
+        GetExtendedTcpTable(None, &mut bytes, false, IPV4, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+        // Room to spare, in case connections were made in between; u32s keep it aligned.
+        let mut table = vec![0u32; bytes as usize / 4 + 1024];
+        let mut bytes = (table.len() * 4) as u32;
+        if GetExtendedTcpTable(Some(table.as_mut_ptr() as *mut _), &mut bytes, false, IPV4, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) != 0 {
+            return None;
+        }
+        let head = &*(table.as_ptr() as *const MIB_TCPTABLE_OWNER_PID);
+        let rows: &[MIB_TCPROW_OWNER_PID] = std::slice::from_raw_parts(head.table.as_ptr(), head.dwNumEntries as usize);
+        rows.iter()
+            .find(|row| row.dwLocalAddr == LOCALHOST && port(row.dwLocalPort) == peer_port && port(row.dwRemotePort) == my_port)
+            .map(|row| row.dwOwningPid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_localhost_connection_is_traced_to_the_process_that_made_it() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let _mine = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (_stream, peer) = listener.accept().unwrap();
+        assert_eq!(connection_owner(peer.port(), port), Some(std::process::id()));
+        // A port nothing connected from belongs to nobody.
+        assert_eq!(connection_owner(peer.port(), port.wrapping_add(1)), None);
     }
 }

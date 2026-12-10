@@ -156,7 +156,7 @@ fn describe(seq: u32) -> Result<Value> {
         Content::Text(_) => json!({ "seq": seq, "kind": "empty", "why": "the copied text is too long to send" }),
         Content::Image(png) => {
             let size = png.len();
-            *PICTURE.lock().unwrap() = Some((seq, png));
+            *PICTURE.lock().unwrap_or_else(|e| e.into_inner()) = Some((seq, png));
             json!({ "seq": seq, "kind": "image", "size": size })
         }
         Content::Files(paths) => {
@@ -174,7 +174,7 @@ fn describe(seq: u32) -> Result<Value> {
                     Err(_) => {}
                 }
             }
-            *FILES.lock().unwrap() = Some((seq, list));
+            *FILES.lock().unwrap_or_else(|e| e.into_inner()) = Some((seq, list));
             json!({ "seq": seq, "kind": "files", "files": files, "folders": folders })
         }
         Content::Empty => json!({ "seq": seq, "kind": "empty" }),
@@ -187,7 +187,7 @@ fn wanted_seq(q: &HashMap<String, String>) -> Result<u32> {
 
 fn picture(q: &HashMap<String, String>) -> Result<Reply> {
     let seq = wanted_seq(q)?;
-    match PICTURE.lock().unwrap().as_ref() {
+    match PICTURE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         Some((at, png)) if *at == seq => Ok((200, "image/png", png.clone())),
         _ => bail!("that picture is no longer on the PC's clipboard"),
     }
@@ -195,7 +195,7 @@ fn picture(q: &HashMap<String, String>) -> Result<Reply> {
 
 /// The name and path of copied file `i`, if the clipboard still holds that copy.
 pub fn copied_file(seq: u32, i: usize) -> Option<PathBuf> {
-    match FILES.lock().unwrap().as_ref() {
+    match FILES.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         Some((at, list)) if *at == seq => list.get(i).cloned(),
         _ => None,
     }
@@ -324,7 +324,7 @@ fn start(body: &[u8]) -> Result<Reply> {
     let part = folder.join(format!(".owndesk-{id}.part"));
     let file = std::fs::File::create(&part).with_context(|| format!("could not write in {}", folder.display()))?;
     file.set_len(0)?;
-    let mut guard = UPLOADS.lock().unwrap();
+    let mut guard = UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
     let uploads = guard.get_or_insert_with(HashMap::new);
     sweep(uploads);
     if uploads.len() >= 64 {
@@ -338,7 +338,7 @@ fn start(body: &[u8]) -> Result<Reply> {
 fn chunk(q: &HashMap<String, String>, body: &[u8]) -> Result<Reply> {
     let id = q.get("id").context("which file? (id)")?;
     let offset: u64 = q.get("offset").and_then(|s| s.parse().ok()).context("where? (offset)")?;
-    let mut guard = UPLOADS.lock().unwrap();
+    let mut guard = UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
     let upload = guard.as_mut().and_then(|u| u.get_mut(id)).context("that file transfer has ended")?;
     if offset != upload.received {
         bail!("expected the part at {}, not {offset}", upload.received);
@@ -362,7 +362,7 @@ fn finish(body: &[u8]) -> Result<Reply> {
     let folder = downloads()?;
     let mut done = Vec::new();
     {
-        let mut guard = UPLOADS.lock().unwrap();
+        let mut guard = UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
         let uploads = guard.get_or_insert_with(HashMap::new);
         for id in &wanted {
             let complete = uploads.get(id).map(|u| u.received == u.size).context("that file transfer has ended")?;
@@ -397,7 +397,7 @@ fn finish(body: &[u8]) -> Result<Reply> {
 
 fn cancel(body: &[u8]) -> Result<Reply> {
     let wanted = ids(body)?;
-    let mut guard = UPLOADS.lock().unwrap();
+    let mut guard = UPLOADS.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(uploads) = guard.as_mut() {
         for id in wanted {
             if let Some(upload) = uploads.remove(&id) {

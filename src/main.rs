@@ -12,6 +12,7 @@ mod clipwin;
 mod consent;
 mod desktop;
 mod encoder;
+mod folder;
 mod indicator;
 mod input;
 mod library;
@@ -63,6 +64,21 @@ static INTERNAL_KEY: OnceLock<String> = OnceLock::new();
 /// A random key for the two helpers to share.
 fn generate_key() -> String {
     store::b64(&store::random_bytes::<24>())
+}
+
+/// The key the service hands a helper. The service sends it on standard
+/// input and puts `-` on the command line, where other programs could read
+/// it; a key given outright is still taken, for running a helper by hand.
+fn internal_key(argument: Option<&String>) -> Option<String> {
+    let key = match argument?.as_str() {
+        service::KEY_ON_STDIN => {
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).ok()?;
+            line.trim().to_string()
+        }
+        given => given.to_string(),
+    };
+    (key.len() >= 8).then_some(key)
 }
 
 fn authorised(headers: &HeaderMap) -> bool {
@@ -162,7 +178,7 @@ async fn transfer_api(
         if q.get("offset").map(String::as_str).unwrap_or("0") == "0" {
             let seq: u32 = q.get("seq").and_then(|s| s.parse().ok()).unwrap_or(0);
             let i: usize = q.get("i").and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
-            let name = OFFERED.lock().unwrap().as_ref().filter(|(at, _)| *at == seq).and_then(|(_, names)| names.get(i).cloned());
+            let name = OFFERED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(at, _)| *at == seq).and_then(|(_, names)| names.get(i).cloned());
             audit::record(audit::Event::FileSent, &format!("{who} is copying \"{}\" from this PC", name.as_deref().unwrap_or("a copied file")));
         }
     }
@@ -192,7 +208,7 @@ fn audit_transfer(path: &str, who: &str, reply: &[u8]) {
     match path {
         "/api/clipboard" if value["kind"] == "files" => {
             let names = value["files"].as_array().map(|a| a.iter().map(|f| f["name"].as_str().unwrap_or("").to_string()).collect()).unwrap_or_default();
-            *OFFERED.lock().unwrap() = value["seq"].as_u64().map(|seq| (seq as u32, names));
+            *OFFERED.lock().unwrap_or_else(|e| e.into_inner()) = value["seq"].as_u64().map(|seq| (seq as u32, names));
         }
         "/api/files/finish" => {
             for file in value["saved"].as_array().into_iter().flatten() {
@@ -416,14 +432,14 @@ async fn helper_windows() -> Option<Vec<serde_json::Value>> {
 static PROXIED_OWNERS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 pub fn proxied_owners() -> Vec<String> {
-    PROXIED_OWNERS.lock().unwrap().clone()
+    PROXIED_OWNERS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Asks the window helper to end the window sessions of one device (revoked),
 /// or of every device except one (a different device connected).
 pub async fn end_proxied(device: Option<&str>, except: Option<&str>) {
     if let Some(gone) = device {
-        PROXIED_OWNERS.lock().unwrap().retain(|d| d != gone);
+        PROXIED_OWNERS.lock().unwrap_or_else(|e| e.into_inner()).retain(|d| d != gone);
     }
     if let Some(key) = INTERNAL_KEY.get() {
         let body = serde_json::json!({ "device": device, "except": except }).to_string();
@@ -443,7 +459,7 @@ async fn proxy_window_session(
     };
     audit::record(audit::Event::SessionStarted, &format!("\"{}\" ({}) asked for app window {id:#x}", device.name, device.id));
     {
-        let mut owners = PROXIED_OWNERS.lock().unwrap();
+        let mut owners = PROXIED_OWNERS.lock().unwrap_or_else(|e| e.into_inner());
         if !owners.contains(&device.id) {
             owners.push(device.id.clone());
         }
@@ -714,12 +730,31 @@ pub fn show_session_bar(owner: &session::Owner, on_disconnect: Box<dyn FnOnce() 
         // itself; the window helper, running as the user, does it.
         let body = serde_json::json!({ "name": owner.name, "control": owner.control }).to_string();
         let key = key.clone();
+        let who = owner.name.clone();
         let task = tokio::spawn(async move {
-            if let Ok((200, reply)) = local_request_within("POST", "/api/session-bar", &key, Some(body.as_bytes()), None).await {
-                if reply == b"disconnect" {
-                    audit::record(audit::Event::SessionEnded, "the person at the PC clicked Disconnect");
-                    on_disconnect();
+            // The request stays open for as long as the bar shows. If it comes
+            // back any other way than "disconnect" (the bar could not be
+            // shown, nobody is signed in yet, the window helper restarted),
+            // the session is on screen with nothing saying so: keep trying
+            // for as long as it lasts, and say so once in the audit trail.
+            let mut noted = false;
+            loop {
+                match local_request_within("POST", "/api/session-bar", &key, Some(body.as_bytes()), None).await {
+                    Ok((200, reply)) if reply == b"disconnect" => {
+                        audit::record(audit::Event::SessionEnded, "the person at the PC clicked Disconnect");
+                        on_disconnect();
+                        return;
+                    }
+                    _ if !noted => {
+                        noted = true;
+                        audit::record(
+                            audit::Event::Changed,
+                            &format!("the session bar for \"{who}\" is not showing (nobody signed in, or it could not be drawn); trying again until it does"),
+                        );
+                    }
+                    _ => {}
                 }
+                tokio::time::sleep(Duration::from_secs(3)).await;
             }
         });
         return Some(Box::new(AbortOnDrop(task)));
@@ -728,7 +763,11 @@ pub fn show_session_bar(owner: &session::Owner, on_disconnect: Box<dyn FnOnce() 
         audit::record(audit::Event::SessionEnded, "the person at the PC clicked Disconnect");
         on_disconnect();
     });
-    indicator::show(&owner.name, owner.control, on_disconnect).map(|bar| Box::new(bar) as Box<dyn Send>)
+    let bar = indicator::show(&owner.name, owner.control, on_disconnect).map(|bar| Box::new(bar) as Box<dyn Send>);
+    if bar.is_none() {
+        audit::record(audit::Event::Changed, &format!("the session bar for \"{}\" could not be shown", owner.name));
+    }
+    bar
 }
 
 /// Best guess at this PC's LAN address, for printing a URL. Nothing is sent:
@@ -759,6 +798,8 @@ fn tailscale_address() -> Option<String> {
 }
 
 fn main() -> anyhow::Result<()> {
+    // Before anything opens the machine-wide data folder.
+    store::set_guard(folder::guard);
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         // Administrator commands and the service entry point. These must run
@@ -854,13 +895,13 @@ async fn serve(args: Vec<String>) -> anyhow::Result<()> {
     if local_only {
         // The window helper takes the internal key, and is reached only
         // through the LocalSystem helper on this PC.
-        let Some(key) = args.get(2).filter(|k| k.len() >= 8) else {
+        let Some(key) = internal_key(args.get(2)) else {
             bail!("window-helper needs a port and an internal key");
         };
-        let _ = HELPER_KEY.set(key.clone());
+        let _ = HELPER_KEY.set(key);
     } else if mode == Mode::Desktop {
-        if let Some(key) = args.get(2).filter(|k| k.len() >= 8) {
-            let _ = INTERNAL_KEY.set(key.clone());
+        if let Some(key) = internal_key(args.get(2)) {
+            let _ = INTERNAL_KEY.set(key);
             // Started by the service: share the machine-wide data folder.
             store::use_machine_wide();
         }
@@ -913,7 +954,7 @@ async fn serve(args: Vec<String>) -> anyhow::Result<()> {
         .route("/api/app-icons", post(icons))
         .route("/api/launch", post(launch))
         .route("/api/session", post(start_session))
-        .route("/download/owndesk.exe", get(download))
+        .route(auth::DOWNLOAD_PATH, get(download))
         .layer(axum::extract::DefaultBodyLimit::max(256 * 1024));
     let app = transfer_routes(app, transfer_api);
 

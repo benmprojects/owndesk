@@ -37,6 +37,8 @@ const MAX_FAILURES: u32 = 5;
 const FAILURE_WINDOW: Duration = Duration::from_secs(10 * 60);
 const LOCKOUT: Duration = Duration::from_secs(15 * 60);
 const MAX_PENDING_CHALLENGES: usize = 256;
+/// The one address that takes its session token from `?token=`.
+pub const DOWNLOAD_PATH: &str = "/download/owndesk.exe";
 
 /// This host's certificate fingerprint and name, set at startup.
 pub static FINGERPRINT: OnceLock<String> = OnceLock::new();
@@ -58,11 +60,43 @@ struct Failures {
     locked_until: Option<Instant>,
 }
 
+/// How often a device that needs the person's say-so has been turned down
+/// lately (refused, or left unanswered), and when it may ask again.
+#[derive(Default)]
+struct Asked {
+    turned_down: u32,
+    last: Option<Instant>,
+}
+
+impl Asked {
+    /// Waits between questions after the first, second, third... refusal.
+    const WAITS: [Duration; 4] =
+        [Duration::from_secs(30), Duration::from_secs(2 * 60), Duration::from_secs(5 * 60), Duration::from_secs(15 * 60)];
+    /// A device left alone this long starts afresh.
+    const FORGIVEN: Duration = Duration::from_secs(60 * 60);
+
+    fn turned_down(&mut self, now: Instant) {
+        if self.last.is_some_and(|last| now.duration_since(last) >= Self::FORGIVEN) {
+            self.turned_down = 0;
+        }
+        self.turned_down += 1;
+        self.last = Some(now);
+    }
+
+    /// How much longer the device must wait, if at all.
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        let since = now.duration_since(self.last?);
+        let wait = Self::WAITS[(self.turned_down.max(1) as usize - 1).min(Self::WAITS.len() - 1)];
+        (self.turned_down > 0 && since < wait).then(|| wait - since)
+    }
+}
+
 #[derive(Default)]
 struct State {
     challenges: HashMap<String, Instant>,
     tokens: HashMap<String, Token>,
     failures: HashMap<IpAddr, Failures>,
+    asked: HashMap<String, Asked>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -147,9 +181,7 @@ pub async fn pair(
     };
     let name = store::clean_name(&request.name);
     let id = store::device_id(&key);
-    let mut devices = store::load_devices();
-    devices.retain(|d| d.id != id);
-    devices.push(store::Device {
+    let device = store::Device {
         id: id.clone(),
         name: name.clone(),
         public_key: store::b64(&key),
@@ -157,8 +189,13 @@ pub async fn pair(
         paired: store::now_secs(),
         last_seen: None,
         last_ip: Some(ip.to_string()),
+    };
+    let saved = store::update_devices(|devices| {
+        devices.retain(|d| d.id != id);
+        devices.push(device);
+        Ok(())
     });
-    if let Err(e) = store::save_devices(&devices) {
+    if let Err(e) = saved {
         return (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response();
     }
     audit::record(Event::Paired, &format!("paired \"{name}\" ({id}) from {ip}{} with {}", route.note(), perms.describe()));
@@ -253,10 +290,28 @@ pub async fn sign_in(
 
     if !device.perms.unattended {
         let _one_at_a_time = CONSENT.lock().await;
+        // A device that was just turned down may not put the question on the
+        // person's screen again straight away, and waits longer each time.
+        if let Some(wait) = with_state(|s| s.asked.get(&device.id).and_then(|asked| asked.wait(Instant::now()))) {
+            let minutes = wait.as_secs().div_ceil(60);
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                format!("The person at the PC did not allow the last request. You can ask again in {minutes} min."),
+            )
+                .into_response();
+        }
         let (name, control) = (device.name.clone(), device.perms.control);
         let answer = tokio::task::spawn_blocking(move || consent::ask(&name, control))
             .await
             .unwrap_or(consent::Answer::NoAnswer);
+        with_state(|s| match answer {
+            consent::Answer::Allowed => {
+                s.asked.remove(&device.id);
+            }
+            // Nobody saw a question, so there is nothing to wear out.
+            consent::Answer::NobodySignedIn => {}
+            consent::Answer::Refused | consent::Answer::NoAnswer => s.asked.entry(device.id.clone()).or_default().turned_down(Instant::now()),
+        });
         if answer != consent::Answer::Allowed {
             audit::record(Event::ConsentRefused, &format!("\"{}\" ({}) from {ip}: {answer:?}", device.name, device.id));
             return (StatusCode::FORBIDDEN, answer.explain()).into_response();
@@ -270,12 +325,13 @@ pub async fn sign_in(
         s.tokens.retain(|_, t| now.duration_since(t.last_used) < TOKEN_IDLE && now.duration_since(t.created) < TOKEN_MAX);
         s.tokens.insert(token.clone(), Token { device_id: device.id.clone(), created: now, last_used: now });
     });
-    let mut devices = store::load_devices();
-    if let Ok(entry) = store::lookup(&mut devices, &device.id) {
+    // If the device was removed a moment ago, this fails and saves nothing.
+    let _ = store::update_devices(|devices| {
+        let entry = store::lookup(devices, &device.id)?;
         entry.last_seen = Some(store::now_secs());
         entry.last_ip = Some(ip.to_string());
-        let _ = store::save_devices(&devices);
-    }
+        Ok(())
+    });
     audit::record(
         Event::SignedIn,
         &format!("\"{}\" ({}) from {ip}{} with {}", device.name, device.id, route.note(), device.perms.describe()),
@@ -300,7 +356,12 @@ fn bearer(parts: &Parts) -> Option<String> {
     if let Some(value) = parts.headers.get("authorization").and_then(|v| v.to_str().ok()) {
         return value.strip_prefix("Bearer ").map(|t| t.trim().to_string());
     }
-    // A browser download cannot set a header, so `?token=` works too.
+    // A browser download cannot set a header, so `?token=` works too, but for
+    // that one address only: anywhere else it would invite tokens into
+    // browser history and pasted links.
+    if parts.uri.path() != DOWNLOAD_PATH {
+        return None;
+    }
     parts.uri.query()?.split('&').find_map(|pair| pair.strip_prefix("token=").map(str::to_string))
 }
 
@@ -360,6 +421,27 @@ pub fn watch_revocations() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_that_is_turned_down_waits_longer_each_time() {
+        let t0 = Instant::now();
+        let secs = Duration::from_secs;
+        let mut asked = Asked::default();
+        assert_eq!(asked.wait(t0), None); // never turned down
+        asked.turned_down(t0);
+        assert_eq!(asked.wait(t0 + secs(10)), Some(secs(20)));
+        assert_eq!(asked.wait(t0 + secs(30)), None);
+        asked.turned_down(t0 + secs(30));
+        assert_eq!(asked.wait(t0 + secs(60)), Some(secs(90)));
+        asked.turned_down(t0 + secs(200));
+        asked.turned_down(t0 + secs(600));
+        asked.turned_down(t0 + secs(2000)); // the fifth: the longest wait, not past the end of the list
+        assert_eq!(asked.wait(t0 + secs(2000)), Some(secs(15 * 60)));
+        assert_eq!(asked.wait(t0 + secs(2000 + 15 * 60)), None);
+        // Left alone for an hour, it starts afresh.
+        asked.turned_down(t0 + secs(2000 + 3600));
+        assert_eq!(asked.wait(t0 + secs(2000 + 3600 + 29)), Some(secs(1)));
+    }
 
     #[test]
     fn five_failures_lock_an_address_out() {

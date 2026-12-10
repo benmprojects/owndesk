@@ -69,7 +69,9 @@ pub fn tidy_url(url: &str) -> Result<String> {
     let url = url.trim().trim_end_matches('/');
     let url = if url.contains("://") { url.to_string() } else { format!("https://{url}") };
     let (scheme, rest) = url.split_once("://").unwrap_or(("", ""));
-    let local = rest.starts_with("127.0.0.1") || rest.starts_with("localhost");
+    // The name itself, not anything that merely starts with it
+    // (`127.0.0.1.example.com` is somebody else's server).
+    let local = matches!(rest.split(':').next(), Some("127.0.0.1" | "localhost"));
     if scheme != "https" && !(scheme == "http" && local) {
         bail!("the rendezvous address must start with https://");
     }
@@ -515,6 +517,9 @@ mod tests {
         assert_eq!(tidy_url("http://127.0.0.1:18787").unwrap(), "http://127.0.0.1:18787");
         // Never plain http to anywhere else, and no paths, logins or queries.
         assert!(tidy_url("http://rv.example.com").is_err());
+        assert!(tidy_url("http://127.0.0.1.example.com").is_err());
+        assert!(tidy_url("http://localhost.example.com:8080").is_err());
+        assert_eq!(tidy_url("http://localhost:18787").unwrap(), "http://localhost:18787");
         assert!(tidy_url("https://rv.example.com/path").is_err());
         assert!(tidy_url("https://user@rv.example.com").is_err());
         assert!(tidy_url("ftp://rv.example.com").is_err());

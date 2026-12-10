@@ -59,11 +59,11 @@ static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// Which encoder this host is using ("…(graphics card)" or "…(processor)").
 pub fn last_used() -> String {
-    LAST.lock().unwrap().clone()
+    LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 fn note(what: String) {
-    *LAST.lock().unwrap() = what;
+    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = what;
 }
 
 /// Encodes frames of one fixed size, on the GPU when possible.
@@ -354,7 +354,7 @@ impl HardwareEncoder {
                 output_id,
                 width,
                 height,
-                frame_duration: 10_000_000 / fps as i64,
+                frame_duration: 10_000_000 / fps.max(1) as i64,
                 frame_index: 0,
                 nv12: Vec::new(),
                 input_requests: 0,

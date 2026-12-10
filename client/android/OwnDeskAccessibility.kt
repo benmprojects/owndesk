@@ -29,6 +29,14 @@ class OwnDeskAccessibility : AccessibilityService() {
   companion object {
     @Volatile var instance: OwnDeskAccessibility? = null
       private set
+
+    // After the phone's screen goes off, how long the viewer can't turn it
+    // back on while the black screen is wanted (see remoteWaking).
+    private const val AT_PHONE_MS = 3000L
+
+    // The packages that draw the lock screen and its PIN pad: Android's System
+    // UI (Samsung's One UI included), and the separate keyguard of old versions.
+    private val LOCK_SCREEN = setOf("com.android.systemui", "com.android.keyguard")
   }
 
   sealed class Shot {
@@ -63,14 +71,26 @@ class OwnDeskAccessibility : AccessibilityService() {
   }
 
   override fun onUnbind(intent: android.content.Intent?): Boolean {
-    instance = null
+    shutDown()
     Bridge.sendState()
     return super.onUnbind(intent)
   }
 
   override fun onDestroy() {
-    instance = null
+    shutDown()
     super.onDestroy()
+  }
+
+  // The service is being turned off or ended: the black screen goes with it,
+  // and nothing of a session is kept. (Android calls this on the main thread.)
+  private fun shutDown() {
+    instance = null
+    main.removeCallbacks(forgetTyped)
+    forgetPassword()
+    modifiers.clear()
+    stroke = null
+    blackoutWanted = false
+    try { applyBlackout() } catch (_: Throwable) {}
   }
 
   override fun onInterrupt() {}
@@ -123,8 +143,12 @@ class OwnDeskAccessibility : AccessibilityService() {
     private set
   private var blackView: android.view.View? = null
   @Volatile private var blackShown = false
-  // When this service last woke the screen for the viewer (Wake, Unlock).
-  @Volatile var remoteWake = 0L
+  // When the viewer last asked to wake a sleeping screen (Wake, Unlock). It
+  // explains the next time the screen comes on, and only that one time; 0
+  // when there is nothing to explain.
+  @Volatile private var remoteWake = 0L
+  // When the screen last went off.
+  @Volatile private var wentOff = 0L
 
   fun blackoutShown() = blackShown
 
@@ -135,11 +159,51 @@ class OwnDeskAccessibility : AccessibilityService() {
     }
   }
 
+  // The viewer's session is over (Bridge): nothing of it stays behind. Keys
+  // it still held (Ctrl, Shift) are let go, so they don't act on the next one.
+  fun sessionEnded() {
+    main.post {
+      main.removeCallbacks(forgetTyped)
+      forgetPassword()
+      modifiers.clear()
+      stroke = null
+      blackoutWanted = false
+      applyBlackout()
+    }
+  }
+
+  // The viewer asks to wake the screen (Wake, Unlock, or a PIN key with no PIN
+  // pad showing). False when it must not, which is just after the screen went
+  // off while the black screen is wanted. With the viewer unable to turn the
+  // screen on in those moments, a screen that comes straight back on was
+  // turned on at the phone: pressing the power button twice always shows the
+  // screen, however often the viewer asks to wake it.
+  fun remoteWaking(): Boolean {
+    val now = SystemClock.uptimeMillis()
+    if (blackoutWanted && now - wentOff < AT_PHONE_MS) {
+      Bridge.sendJson(JSONObject().put("t", "notice").put("s", "The phone's screen has only just gone off. Try again in a few seconds."))
+      return false
+    }
+    // Only a wake that can turn the screen on counts: asking while the screen
+    // is already on must not explain a later press of the power button.
+    if (!getSystemService(android.os.PowerManager::class.java).isInteractive) remoteWake = now
+    return true
+  }
+
   // The screen turned on or off (Bridge's receiver). Off: uncover. On: cover
   // again if the viewer woke it; if someone at the phone did, leave it shown.
   fun screenChanged(on: Boolean) {
     main.post {
-      if (on && blackoutWanted && SystemClock.uptimeMillis() - remoteWake > 8000) blackoutWanted = false
+      val now = SystemClock.uptimeMillis()
+      if (!on) {
+        wentOff = now
+        // A wake asked for before the screen went off isn't why it next comes on.
+        remoteWake = 0L
+      } else {
+        val byViewer = remoteWake != 0L && now - remoteWake <= 8000
+        remoteWake = 0L
+        if (blackoutWanted && !byViewer) blackoutWanted = false
+      }
       applyBlackout()
     }
   }
@@ -354,8 +418,8 @@ class OwnDeskAccessibility : AccessibilityService() {
       "quick" -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
       "power" -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
       "lock" -> performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
-      "wake" -> { remoteWake = SystemClock.uptimeMillis(); WakeActivity.wake(this, unlock = false) }
-      "unlock" -> { remoteWake = SystemClock.uptimeMillis(); WakeActivity.wake(this, unlock = true) }
+      "wake" -> if (remoteWaking()) WakeActivity.wake(this, unlock = false)
+      "unlock" -> if (remoteWaking()) WakeActivity.wake(this, unlock = true)
     }
   }
 
@@ -373,8 +437,8 @@ class OwnDeskAccessibility : AccessibilityService() {
       code == "Escape" || code == "BrowserBack" -> performGlobalAction(GLOBAL_ACTION_BACK)
       code == "BrowserHome" -> performGlobalAction(GLOBAL_ACTION_HOME)
       ctrl && code == "KeyC" -> node?.performAction(AccessibilityNodeInfo.ACTION_COPY)
-      ctrl && code == "KeyX" -> node?.performAction(AccessibilityNodeInfo.ACTION_CUT)
-      ctrl && code == "KeyV" -> node?.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+      ctrl && code == "KeyX" -> node?.let { it.performAction(AccessibilityNodeInfo.ACTION_CUT); changedUnseen(it) }
+      ctrl && code == "KeyV" -> node?.let { it.performAction(AccessibilityNodeInfo.ACTION_PASTE); changedUnseen(it) }
       ctrl && code == "KeyA" -> node?.let { select(it, 0, text(it).length) }
       code == "Backspace" -> node?.let { delete(it, before = true) }
       code == "Delete" -> node?.let { delete(it, before = false) }
@@ -398,28 +462,112 @@ class OwnDeskAccessibility : AccessibilityService() {
   // soon as typing moves to another field, when the session ends, and after
   // a minute without a key. It is never written anywhere or sent back.
   private var passwordField: Int? = null
-  private val typedPassword = StringBuilder()
-  private val forgetTyped = Runnable { forgetPassword() }
+  private val typedPassword = Typed()
+  // True when the password field being edited holds text that didn't come
+  // through here (something was pasted into it, or cut from it), so what was
+  // typed no longer says what the field holds. That text is never read or
+  // kept: only this mark is. See holdsUnseen.
+  private var passwordUnseen = false
+  private var unseenTold = 0L
+  // After a minute without a key. (The field and the mark above are not
+  // secrets, and stay until typing moves on.)
+  private val forgetTyped = Runnable { typedPassword.wipe() }
 
-  fun forgetPassword() {
-    for (i in typedPassword.indices) typedPassword.setCharAt(i, '\u0000')
-    typedPassword.setLength(0)
-    passwordField = null
+  // What has been typed into a password field, in an array of characters that
+  // is overwritten with zeros when it is wiped, shortened or outgrown. (A
+  // String can't be overwritten, and a StringBuilder leaves its old contents
+  // behind.) The field is given this object itself, not a copy of the text.
+  private class Typed : CharSequence {
+    private var held = CharArray(64)
+    private var used = 0
+
+    override val length: Int get() = used
+
+    override fun get(index: Int): Char {
+      if (index < 0 || index >= used) throw IndexOutOfBoundsException()
+      return held[index]
+    }
+
+    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence {
+      if (startIndex < 0 || endIndex > used || startIndex > endIndex) throw IndexOutOfBoundsException()
+      return String(held, startIndex, endIndex - startIndex)
+    }
+
+    // The one copy that can't be avoided: Android calls this when the text
+    // is sent to the app that owns the field (see replace, below).
+    override fun toString(): String = String(held, 0, used)
+
+    // Puts `with` in place of the characters from `from` up to `to`.
+    fun replace(from: Int, to: Int, with: String) {
+      val a = from.coerceIn(0, used)
+      val b = to.coerceIn(a, used)
+      val size = a + with.length + (used - b)
+      val next = if (size > held.size) CharArray(max(size, held.size * 2)) else held
+      if (next !== held) System.arraycopy(held, 0, next, 0, a)
+      System.arraycopy(held, b, next, a + with.length, used - b)
+      for (i in with.indices) next[a + i] = with[i]
+      if (next !== held) {
+        held.fill('\u0000')
+        held = next
+      } else if (size < used) {
+        held.fill('\u0000', size, used)
+      }
+      used = size
+    }
+
+    fun wipe() {
+      held.fill('\u0000')
+      used = 0
+    }
   }
 
-  private fun text(node: AccessibilityNodeInfo): String {
+  fun forgetPassword() {
+    typedPassword.wipe()
+    passwordField = null
+    passwordUnseen = false
+  }
+
+  // The text of the field being typed in. For a password field that is what
+  // has been typed (the mirror itself, not a copy of it).
+  private fun text(node: AccessibilityNodeInfo): CharSequence {
     main.removeCallbacks(forgetTyped)
     if (node.isPassword) {
       if (passwordField != node.hashCode()) { forgetPassword(); passwordField = node.hashCode() }
       main.postDelayed(forgetTyped, 60_000)
-      return typedPassword.toString()
+      return typedPassword
     }
     forgetPassword()
     if (node.isShowingHintText) return ""
     return node.text?.toString() ?: ""
   }
 
-  private fun cursor(node: AccessibilityNodeInfo, text: String): Pair<Int, Int> {
+  // Paste and cut change a field without its text passing through here. For a
+  // password field, what was typed is wiped and the field is marked as
+  // holding text OwnDesk hasn't seen. (Marked even if Android reports that
+  // nothing was pasted: the mark only costs clearing the field to type again.)
+  private fun changedUnseen(node: AccessibilityNodeInfo) {
+    if (!node.isPassword) return
+    main.removeCallbacks(forgetTyped)
+    forgetPassword()
+    passwordField = node.hashCode()
+    passwordUnseen = true
+  }
+
+  // True when typing into this field must not go ahead: it is a password
+  // field holding text OwnDesk hasn't seen, and typing sets a field's whole
+  // text, so a key would replace what was pasted. The viewer is told (at most
+  // every few seconds). Call after text(), which says which field this is.
+  private fun holdsUnseen(node: AccessibilityNodeInfo): Boolean {
+    if (!node.isPassword || !passwordUnseen) return false
+    val now = SystemClock.uptimeMillis()
+    if (now - unseenTold > 4000) {
+      unseenTold = now
+      Bridge.sendJson(JSONObject().put("t", "notice").put("s", "This password field holds pasted text, which OwnDesk can't read, so typing would replace it. Press Backspace to clear the field, then type or paste again."))
+    }
+    return true
+  }
+
+  private fun cursor(node: AccessibilityNodeInfo, text: CharSequence): Pair<Int, Int> {
     if (node.isPassword) return Pair(text.length, text.length)
     val a = node.textSelectionStart
     val b = node.textSelectionEnd
@@ -427,8 +575,19 @@ class OwnDeskAccessibility : AccessibilityService() {
     return Pair(min(a, b).coerceIn(0, text.length), max(a, b).coerceIn(0, text.length))
   }
 
-  private fun setText(node: AccessibilityNodeInfo, value: String, caret: Int) {
-    if (node.isPassword) { typedPassword.setLength(0); typedPassword.append(value) }
+  // Puts `with` in place of the field's characters from `from` up to `to`,
+  // and the caret at `caret`. `text` is what text() gave for this field.
+  private fun replace(node: AccessibilityNodeInfo, text: CharSequence, from: Int, to: Int, with: String, caret: Int) {
+    val value: CharSequence = if (node.isPassword) {
+      // Changed in place, and handed over as it is: no String of the password
+      // is made here. Android makes one (toString) to send it to the field's
+      // app; that copy is Android's, and can't be avoided or wiped from here.
+      typedPassword.replace(from, to, with)
+      typedPassword
+    } else {
+      val plain = text.toString()
+      plain.substring(0, from) + with + plain.substring(to)
+    }
     val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) }
     node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     select(node, caret, caret)
@@ -446,17 +605,27 @@ class OwnDeskAccessibility : AccessibilityService() {
     if (s.isEmpty()) return
     val node = focused() ?: return
     val text = text(node)
+    if (holdsUnseen(node)) return
     val (a, b) = cursor(node, text)
-    setText(node, text.substring(0, a) + s + text.substring(b), a + s.length)
+    replace(node, text, a, b, s, a + s.length)
   }
 
   private fun delete(node: AccessibilityNodeInfo, before: Boolean) {
     val text = text(node)
+    if (node.isPassword && passwordUnseen) {
+      // One character of text that can't be read can't be taken out: the
+      // field is cleared whole (nothing typed is held for it), and can then
+      // be typed in again.
+      passwordUnseen = false
+      replace(node, text, 0, text.length, "", 0)
+      Bridge.sendJson(JSONObject().put("t", "notice").put("s", "The password field was cleared. Text pasted into it can't be edited from here, only removed whole."))
+      return
+    }
     val (a, b) = cursor(node, text)
     when {
-      a != b -> setText(node, text.substring(0, a) + text.substring(b), a)
-      before && a > 0 -> setText(node, text.substring(0, a - 1) + text.substring(a), a - 1)
-      !before && a < text.length -> setText(node, text.substring(0, a) + text.substring(a + 1), a)
+      a != b -> replace(node, text, a, b, "", a)
+      before && a > 0 -> replace(node, text, a - 1, a, "", a - 1)
+      !before && a < text.length -> replace(node, text, a, a + 1, "", a)
     }
   }
 
@@ -480,7 +649,7 @@ class OwnDeskAccessibility : AccessibilityService() {
     val key = findKey(names)
     if (key == null) {
       // Not showing the PIN entry yet: wake the phone and ask for it.
-      remoteWake = SystemClock.uptimeMillis()
+      if (!remoteWaking()) return
       WakeActivity.wake(this, unlock = true)
       Bridge.sendJson(JSONObject().put("t", "notice").put("s", "Opening the phone's PIN entry. Press the key again once the PIN pad shows."))
       return
@@ -490,8 +659,19 @@ class OwnDeskAccessibility : AccessibilityService() {
     (target ?: key).performAction(AccessibilityNodeInfo.ACTION_CLICK)
   }
 
+  // Looks for a key in the lock screen's own windows only: those whose
+  // content belongs to the package that draws the lock screen (Android checks
+  // that name against the app that owns the window, so another app can't claim
+  // it). A window any other app puts on top, with a "1" or an "OK" of its own
+  // in it, is never searched, so a PIN key can't be pressed on it. With no
+  // lock screen window there is no key, and nothing is pressed.
   private fun findKey(names: List<String>): AccessibilityNodeInfo? {
-    val roots = windows.mapNotNull { it.root } + listOfNotNull(rootInActiveWindow)
+    val all = windows.mapNotNull { it.root } + listOfNotNull(rootInActiveWindow)
+    val roots = all.filter { (it.packageName?.toString() ?: "") in LOCK_SCREEN }
+    if (roots.isEmpty()) {
+      Diag.log("PIN key: no lock screen window among ${all.map { it.packageName?.toString() }.distinct()}")
+      return null
+    }
     for (root in roots) {
       val queue = ArrayDeque<AccessibilityNodeInfo>()
       queue.add(root)

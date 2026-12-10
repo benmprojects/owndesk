@@ -129,7 +129,7 @@ impl GraphicsCaptureApiHandler for Grabber {
         let buffer = frame.buffer_crop(0, 0, width, height)?;
         let pixels = buffer.as_nopadding_buffer(&mut self.scratch);
 
-        let mut latest = self.shared.latest.lock().unwrap();
+        let mut latest = self.shared.latest.lock().unwrap_or_else(|e| e.into_inner());
         latest.data.clear();
         latest.data.extend_from_slice(pixels);
         latest.width = width as usize;
@@ -261,7 +261,7 @@ fn run(
         next_tick += interval;
 
         let mut changed = {
-            let mut latest = shared.latest.lock().unwrap();
+            let mut latest = shared.latest.lock().unwrap_or_else(|e| e.into_inner());
             if latest.generation != last_generation {
                 std::mem::swap(&mut bgra, &mut latest.data);
                 width = latest.width;

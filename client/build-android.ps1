@@ -50,6 +50,11 @@ if (-not $xml.Contains('.HostService')) {
 '@
     $xml = $xml.Replace('</application>', "$service    </application>")
 }
+# The device key and pairings stay off cloud backup: a restored key could not
+# be unlocked on another phone anyway.
+if (-not $xml.Contains('android:allowBackup=')) {
+    $xml = $xml.Replace('<application', "<application`n        android:allowBackup=`"false`"")
+}
 # The host's service may also share the screen (smooth video).
 $xml = $xml.Replace('android:foregroundServiceType="specialUse">', 'android:foregroundServiceType="specialUse|mediaProjection|microphone">')
 $xml = $xml.Replace('android:foregroundServiceType="specialUse|mediaProjection">', 'android:foregroundServiceType="specialUse|mediaProjection|microphone">')

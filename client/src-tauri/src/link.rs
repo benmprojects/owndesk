@@ -90,7 +90,7 @@ pub fn save_link_report(host_id: String, report: Value) -> Result<(), String> {
     if text.len() > 32 * 1024 {
         return Err(fail(400, "the report is too big"));
     }
-    let _guard = FILE.lock().unwrap();
+    let _guard = FILE.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = load();
     let list = all.entry(host_id).or_insert_with(|| json!([]));
     if let Some(items) = list.as_array_mut() {

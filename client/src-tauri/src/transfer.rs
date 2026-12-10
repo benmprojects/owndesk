@@ -79,7 +79,7 @@ static WATCHES: Mutex<Option<HashMap<String, Watch>>> = Mutex::new(None);
 /// one watcher runs per host).
 #[tauri::command]
 pub fn clip_watch(app: AppHandle, host_id: String) {
-    let mut guard = WATCHES.lock().unwrap();
+    let mut guard = WATCHES.lock().unwrap_or_else(|e| e.into_inner());
     let watches = guard.get_or_insert_with(HashMap::new);
     if let Some(watch) = watches.get_mut(&host_id) {
         if !watch.stop.load(Ordering::SeqCst) {
@@ -95,7 +95,7 @@ pub fn clip_watch(app: AppHandle, host_id: String) {
 /// A viewer window stopped (the last one stops the watcher).
 #[tauri::command]
 pub fn clip_unwatch(host_id: String) {
-    let mut guard = WATCHES.lock().unwrap();
+    let mut guard = WATCHES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(watch) = guard.as_mut().and_then(|w| w.get_mut(&host_id)) {
         watch.users = watch.users.saturating_sub(1);
         if watch.users == 0 {
@@ -155,7 +155,7 @@ fn hash_of(bytes: &[u8]) -> u64 {
 /// Records `bytes` as crossing; false if they are what last crossed.
 fn crossing(bytes: &[u8]) -> bool {
     let hash = hash_of(bytes);
-    let mut last = LAST_CROSSED.lock().unwrap();
+    let mut last = LAST_CROSSED.lock().unwrap_or_else(|e| e.into_inner());
     if *last == Some(hash) {
         return false;
     }
@@ -317,11 +317,40 @@ fn read_local_text(_app: &AppHandle) -> Result<String, String> {
 
 // ── Files ────────────────────────────────────────────────────────────────────
 
-fn progress(app: &AppHandle, host_id: &str, direction: &str, name: &str, done: u64, size: u64, index: usize, count: usize) {
+/// Every window hears these, so each names the window that asked (`window`)
+/// and the others ignore it.
+#[allow(clippy::too_many_arguments)]
+fn progress(app: &AppHandle, window: &str, host_id: &str, direction: &str, name: &str, done: u64, size: u64, index: usize, count: usize) {
     let _ = app.emit(
         "transfer",
-        json!({ "hostId": host_id, "dir": direction, "name": name, "done": done, "size": size, "index": index, "count": count }),
+        json!({ "hostId": host_id, "window": window, "dir": direction, "name": name, "done": done, "size": size, "index": index, "count": count }),
     );
+}
+
+/// Files dropped onto each window lately. The page hands the paths back to
+/// `send_files`; only paths the system itself reported as dropped are taken,
+/// so the page cannot be made to send a file nobody chose.
+static DROPPED: Mutex<Vec<(String, std::path::PathBuf, std::time::Instant)>> = Mutex::new(Vec::new());
+const DROP_KEPT: Duration = Duration::from_secs(10 * 60);
+
+/// Called for every drop on a window (see `lib.rs`).
+pub fn dropped(window: &str, paths: &[std::path::PathBuf]) {
+    let mut dropped = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
+    dropped.retain(|(_, _, at)| at.elapsed() < DROP_KEPT);
+    dropped.extend(paths.iter().map(|path| (window.to_string(), path.clone(), std::time::Instant::now())));
+}
+
+/// Takes `path` off the list if it was dropped on `window` lately.
+fn was_dropped(window: &str, path: &std::path::Path) -> bool {
+    let mut dropped = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
+    dropped.retain(|(_, _, at)| at.elapsed() < DROP_KEPT);
+    match dropped.iter().position(|(on, what, _)| on == window && what == path) {
+        Some(found) => {
+            dropped.swap_remove(found);
+            true
+        }
+        None => false,
+    }
 }
 
 /// A file to send: its name, size and an open handle.
@@ -361,9 +390,16 @@ fn open_outgoing(_app: &AppHandle, path: tauri_plugin_fs::FilePath) -> Result<Op
 /// Sends files to the PC's Downloads folder: the dropped `paths`, or if none,
 /// the ones picked in the file picker.
 #[tauri::command]
-pub async fn send_files(app: AppHandle, host_id: String, paths: Option<Vec<String>>) -> Result<Value, String> {
+pub async fn send_files(app: AppHandle, window: tauri::WebviewWindow, host_id: String, paths: Option<Vec<String>>) -> Result<Value, String> {
+    let window = window.label().to_string();
     let chosen: Vec<tauri_plugin_fs::FilePath> = match paths {
-        Some(paths) => paths.into_iter().map(|p| tauri_plugin_fs::FilePath::Path(p.into())).collect(),
+        Some(paths) => {
+            let paths: Vec<std::path::PathBuf> = paths.into_iter().map(Into::into).collect();
+            if let Some(stray) = paths.iter().find(|path| !was_dropped(&window, path)) {
+                return Err(fail(0, format!("{} was not dropped on this window, so it was not sent", stray.display())));
+            }
+            paths.into_iter().map(tauri_plugin_fs::FilePath::Path).collect()
+        }
         None => {
             use tauri_plugin_dialog::DialogExt;
             let dialog = app.dialog().clone();
@@ -395,7 +431,7 @@ pub async fn send_files(app: AppHandle, host_id: String, paths: Option<Vec<Strin
             let id = started["id"].as_str().unwrap_or_default().to_string();
             ids.push(id.clone());
             let mut sent = 0u64;
-            progress(&app, &host_id, "up", &out.name, 0, out.size, index, count);
+            progress(&app, &window, &host_id, "up", &out.name, 0, out.size, index, count);
             while sent < out.size {
                 let mut piece = Vec::with_capacity(CHUNK);
                 (&mut out.file).take(CHUNK as u64).read_to_end(&mut piece).map_err(|e| fail(0, format!("{}: {e}", out.name)))?;
@@ -406,7 +442,7 @@ pub async fn send_files(app: AppHandle, host_id: String, paths: Option<Vec<Strin
                 let length = piece.len() as u64;
                 call(&host_id, "POST", &path, piece, Some("application/octet-stream"), Duration::from_secs(120)).await?.ok()?;
                 sent += length;
-                progress(&app, &host_id, "up", &out.name, sent, out.size, index, count);
+                progress(&app, &window, &host_id, "up", &out.name, sent, out.size, index, count);
             }
         }
         call_json(&host_id, "POST", "/api/files/finish", json!({ "ids": ids })).await
@@ -415,12 +451,12 @@ pub async fn send_files(app: AppHandle, host_id: String, paths: Option<Vec<Strin
     match result {
         Ok(mut saved) => {
             saved["folders"] = json!(folders);
-            let _ = app.emit("transfer", json!({ "hostId": host_id, "dir": "up", "finished": true, "result": saved }));
+            let _ = app.emit("transfer", json!({ "hostId": host_id, "window": window, "dir": "up", "finished": true, "result": saved }));
             Ok(saved)
         }
         Err(e) => {
             let _ = call_json(&host_id, "POST", "/api/files/cancel", json!({ "ids": ids })).await;
-            let _ = app.emit("transfer", json!({ "hostId": host_id, "dir": "up", "failed": e }));
+            let _ = app.emit("transfer", json!({ "hostId": host_id, "window": window, "dir": "up", "failed": e }));
             Err(e)
         }
     }
@@ -432,11 +468,27 @@ pub struct Offered {
     size: u64,
 }
 
-/// A name that is safe to save under.
+/// A name that is safe to save under: no folders, no characters a file name
+/// can't hold, and short enough to save even with the few characters this app
+/// adds to it while the file arrives (a name can be 255 long at most).
 fn safe_name(given: &str) -> String {
+    const LONGEST: usize = 150;
     let base = given.rsplit(['/', '\\']).next().unwrap_or("");
     let name: String = base.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
-    let name = name.trim().trim_end_matches(['.', ' ']).to_string();
+    let mut name = name.trim().trim_end_matches(['.', ' ']).to_string();
+    let length = |text: &str| text.encode_utf16().count();
+    if length(&name) > LONGEST {
+        // Keep the ending (".pdf"), which says what the file is.
+        let ending = match name.rfind('.') {
+            Some(dot) if dot > 0 && length(&name[dot..]) <= 16 => name[dot..].to_string(),
+            _ => String::new(),
+        };
+        let mut stem: String = name[..name.len() - ending.len()].to_string();
+        while length(&stem) + length(&ending) > LONGEST {
+            stem.pop();
+        }
+        name = format!("{}{ending}", stem.trim_end_matches(['.', ' ']));
+    }
     if name.is_empty() { "file".into() } else { name }
 }
 
@@ -444,7 +496,8 @@ fn safe_name(given: &str) -> String {
 /// clipboard here so they can be pasted into any folder. Android: each one
 /// where the person chooses to save it.
 #[tauri::command]
-pub async fn get_files(app: AppHandle, host_id: String, seq: u64, files: Vec<Offered>) -> Result<Value, String> {
+pub async fn get_files(app: AppHandle, window: tauri::WebviewWindow, host_id: String, seq: u64, files: Vec<Offered>) -> Result<Value, String> {
+    let window = window.label().to_string();
     let count = files.len();
     let mut saved: Vec<String> = Vec::new();
     #[cfg(desktop)]
@@ -457,8 +510,12 @@ pub async fn get_files(app: AppHandle, host_id: String, seq: u64, files: Vec<Off
         #[cfg(desktop)]
         let (mut target, final_path, part) = {
             let final_path = unused_path(&folder, &name);
-            let part = final_path.with_file_name(format!(".{name}.owndesk-part"));
-            let file = std::fs::File::create(&part).map_err(|e| fail(0, format!("{}: {e}", part.display())))?;
+            // A name of its own while it arrives: two fetches of the same
+            // file at once must not write into each other.
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let part = final_path.with_file_name(format!(".{name}.{}-{n}.owndesk-part", std::process::id()));
+            let file = std::fs::File::create_new(&part).map_err(|e| fail(0, format!("{}: {e}", part.display())))?;
             (file, final_path, part)
         };
         #[cfg(mobile)]
@@ -476,7 +533,7 @@ pub async fn get_files(app: AppHandle, host_id: String, seq: u64, files: Vec<Off
             app.fs().open(chosen, options).map_err(|e| fail(0, format!("{name}: {e}")))?
         };
         let mut got = 0u64;
-        progress(&app, &host_id, "down", &name, 0, offered.size, index, count);
+        progress(&app, &window, &host_id, "down", &name, 0, offered.size, index, count);
         let fetched = async {
             while got < offered.size {
                 let path = format!("/api/clipboard/file?seq={seq}&i={index}&offset={got}");
@@ -484,9 +541,12 @@ pub async fn get_files(app: AppHandle, host_id: String, seq: u64, files: Vec<Off
                 if piece.is_empty() {
                     return Err(fail(0, format!("{name} got shorter on the PC while it was being copied")));
                 }
+                if piece.len() as u64 > offered.size - got {
+                    return Err(fail(0, format!("the PC sent more of {name} than it said there was")));
+                }
                 target.write_all(&piece).map_err(|e| fail(0, format!("{name}: {e}")))?;
                 got += piece.len() as u64;
-                progress(&app, &host_id, "down", &name, got, offered.size, index, count);
+                progress(&app, &window, &host_id, "down", &name, got, offered.size, index, count);
             }
             target.flush().map_err(|e| fail(0, format!("{name}: {e}")))
         }
@@ -496,16 +556,19 @@ pub async fn get_files(app: AppHandle, host_id: String, seq: u64, files: Vec<Off
         {
             if let Err(e) = fetched {
                 let _ = std::fs::remove_file(&part);
-                let _ = app.emit("transfer", json!({ "hostId": host_id, "dir": "down", "failed": e }));
+                let _ = app.emit("transfer", json!({ "hostId": host_id, "window": window, "dir": "down", "failed": e }));
                 return Err(e);
             }
+            // The name may have been taken while this one arrived; never
+            // write over a file that is already there.
+            let final_path = if final_path.exists() { unused_path(&folder, &name) } else { final_path };
             std::fs::rename(&part, &final_path).map_err(|e| fail(0, format!("{name}: {e}")))?;
             saved.push(final_path.display().to_string());
         }
         #[cfg(mobile)]
         {
             if let Err(e) = fetched {
-                let _ = app.emit("transfer", json!({ "hostId": host_id, "dir": "down", "failed": e }));
+                let _ = app.emit("transfer", json!({ "hostId": host_id, "window": window, "dir": "down", "failed": e }));
                 return Err(e);
             }
             saved.push(name.clone());
@@ -523,7 +586,7 @@ pub async fn get_files(app: AppHandle, host_id: String, seq: u64, files: Vec<Off
     #[cfg(mobile)]
     let folder = String::new();
     let result = json!({ "saved": saved, "folder": folder });
-    let _ = app.emit("transfer", json!({ "hostId": host_id, "dir": "down", "finished": true, "result": result }));
+    let _ = app.emit("transfer", json!({ "hostId": host_id, "window": window, "dir": "down", "finished": true, "result": result }));
     Ok(result)
 }
 
@@ -556,6 +619,32 @@ pub fn show_in_folder(path: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_names_are_shortened_but_keep_their_ending() {
+        let long = format!("{}.pdf", "a".repeat(400));
+        let name = safe_name(&long);
+        assert_eq!(name.encode_utf16().count(), 150);
+        assert!(name.ends_with(".pdf"));
+        // Characters that take two UTF-16 units each are counted as such, and never cut in half.
+        let name = safe_name(&format!("{}.txt", "\u{1F600}".repeat(200)));
+        assert!(name.encode_utf16().count() <= 150 && name.ends_with(".txt"));
+        // An ending too long to be one is not kept at the cost of everything else.
+        assert_eq!(safe_name(&format!("x.{}", "b".repeat(300))).encode_utf16().count(), 150);
+        assert_eq!(safe_name("short.txt"), "short.txt");
+    }
+
+    #[test]
+    fn only_files_dropped_on_this_window_may_be_sent() {
+        let (here, there) = (std::path::PathBuf::from(r"C:\dropped\here.txt"), std::path::PathBuf::from(r"C:\dropped\there.txt"));
+        dropped("test-window-a", std::slice::from_ref(&here));
+        dropped("test-window-b", std::slice::from_ref(&there));
+        assert!(!was_dropped("test-window-a", &there), "dropped on another window");
+        assert!(!was_dropped("test-window-a", std::path::Path::new(r"C:\Users\someone\secret.txt")), "never dropped");
+        assert!(was_dropped("test-window-a", &here));
+        assert!(!was_dropped("test-window-a", &here), "one drop sends once");
+        assert!(was_dropped("test-window-b", &there));
+    }
 
     #[test]
     fn names_are_made_safe() {

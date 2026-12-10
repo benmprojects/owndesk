@@ -67,8 +67,8 @@ pub fn fingerprint() -> Result<String> {
 }
 
 /// Addresses allowed to connect: loopback, private LAN ranges, link-local and
-/// Tailscale (100.64.0.0/10 and its fd7a:115c:a1e0::/48 IPv6 range, inside
-/// fc00::/7). Anything else is dropped before TLS starts.
+/// Tailscale (100.64.0.0/10 and its fd7a:115c:a1e0::/48 IPv6 range), the same
+/// as the firewall rule. Anything else is dropped before TLS starts.
 pub fn allowed_peer(ip: IpAddr) -> bool {
     let ip = match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
@@ -80,8 +80,8 @@ pub fn allowed_peer(ip: IpAddr) -> bool {
             v4.is_loopback() || v4.is_private() || v4.is_link_local() || (a == 100 && (64..128).contains(&b))
         }
         IpAddr::V6(v6) => {
-            let first = v6.segments()[0];
-            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+            let [first, second, third, ..] = v6.segments();
+            v6.is_loopback() || [first, second, third] == [0xfd7a, 0x115c, 0xa1e0] || (first & 0xffc0) == 0xfe80
         }
     }
 }
@@ -190,6 +190,8 @@ mod tests {
         assert!(!ok("100.128.0.1")); // just outside 100.64/10
         assert!(!ok("172.32.0.1"));
         assert!(!ok("2001:4860::8888"));
+        assert!(!ok("fd00::1")); // some other private IPv6 network, which the firewall rule does not admit either
+        assert!(!ok("fd7a:115c:a1e1::1"));
         assert!(!ok("::ffff:8.8.8.8"));
     }
 }

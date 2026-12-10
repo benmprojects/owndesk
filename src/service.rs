@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, STILL_ACTIVE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, STILL_ACTIVE, SetHandleInformation};
 use windows::Win32::Security::{
     DuplicateTokenEx, SecurityIdentification, SetTokenInformation, TokenPrimary, TokenSessionId,
     TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY,
@@ -50,7 +50,7 @@ use windows::Win32::System::Services::{
 use windows::Win32::System::Threading::{
     CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken,
     TerminateProcess, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, NORMAL_PRIORITY_CLASS,
-    PROCESS_INFORMATION, STARTUPINFOW,
+    PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT};
 use windows::core::{PCWSTR, PWSTR};
@@ -61,6 +61,9 @@ const DISPLAY_NAME: &str = "OwnDesk remote host";
 pub const HELPER_PORT: u16 = 8080;
 /// The localhost-only port the window helper listens on.
 pub const WINDOW_HELPER_PORT: u16 = 18080;
+/// Stands on a helper's command line where its internal key used to be: the
+/// key itself arrives on the helper's standard input.
+pub const KEY_ON_STDIN: &str = "-";
 /// How often to try starting the window helper while nobody is signed in.
 const WINDOW_HELPER_RETRY: Duration = Duration::from_secs(5);
 
@@ -78,10 +81,9 @@ fn log_path() -> PathBuf {
 /// has no console, so this is how the service path reports what it is doing.
 fn log(msg: &str) {
     use std::io::Write;
+    // Only into the folder `store::data_dir` made: creating it here would
+    // skip the permissions it is created with.
     let path = log_path();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -100,8 +102,14 @@ fn log(msg: &str) {
 pub fn install() -> Result<()> {
     let exe = std::env::current_exe()?;
     let exe = exe.to_string_lossy();
-    // The folder may predate this version (it held the old key and logs).
-    crate::store::lock_down(crate::store::data_dir());
+    // Creates the data folder closed to everyone but Administrators and
+    // SYSTEM, or closes one that predates this version (see `folder.rs`).
+    crate::store::data_dir();
+    if let Some(aside) = crate::folder::set_aside() {
+        let note = format!("the data folder had been made by another account before this install; it was set aside as {} and a new one made", aside.display());
+        println!("Note: {note}.");
+        crate::audit::record(crate::audit::Event::Changed, &note);
+    }
     crate::tls::identity().context("could not create the host identity")?;
     // The old shared access key is no longer used.
     let _ = std::fs::remove_file(crate::store::data_dir().join("key"));
@@ -448,7 +456,7 @@ unsafe fn stop_process(pi: &PROCESS_INFORMATION) {
     }
 }
 
-/// Launches the window helper (`owndesk window-helper <port> <internal key>`)
+/// Launches the window helper (`owndesk window-helper <port> -`, key on stdin)
 /// as the person signed in to `session`, with their ordinary (non-elevated)
 /// rights. Fails while nobody is signed in.
 unsafe fn launch_as_signed_in_user(session: u32, internal_key: &str) -> Result<PROCESS_INFORMATION> {
@@ -456,8 +464,8 @@ unsafe fn launch_as_signed_in_user(session: u32, internal_key: &str) -> Result<P
         let mut token = HANDLE::default();
         WTSQueryUserToken(session, &mut token).context("nobody is signed in")?;
         let exe = std::env::current_exe()?;
-        let command = format!("\"{}\" window-helper {WINDOW_HELPER_PORT} {internal_key}", exe.to_string_lossy());
-        let result = create_process(token, &command);
+        let command = format!("\"{}\" window-helper {WINDOW_HELPER_PORT} {KEY_ON_STDIN}", exe.to_string_lossy());
+        let result = create_process(token, &command, internal_key);
         let _ = CloseHandle(token);
         result.context("could not start the window helper")
     }
@@ -465,8 +473,18 @@ unsafe fn launch_as_signed_in_user(session: u32, internal_key: &str) -> Result<P
 
 /// Starts `command` with `token` on the session's normal desktop, with that
 /// token's own environment, and no window.
-unsafe fn create_process(token: HANDLE, command: &str) -> Result<PROCESS_INFORMATION> {
+/// Starts a helper. Its internal key goes down a pipe to its standard input,
+/// not onto its command line: command lines are visible to other programs
+/// running as the same person, and process logging records them.
+unsafe fn create_process(token: HANDLE, command: &str, internal_key: &str) -> Result<PROCESS_INFORMATION> {
+    use std::io::Write;
+    use std::os::windows::io::AsRawHandle;
     unsafe {
+        let (reader, mut writer) = std::io::pipe().context("could not make a pipe for the helper")?;
+        // The helper inherits the reading end only (std makes neither
+        // inheritable, nor any other handle this service holds).
+        let reading = HANDLE(reader.as_raw_handle());
+        SetHandleInformation(reading, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT).context("could not share the pipe with the helper")?;
         let mut environment: *mut c_void = std::ptr::null_mut();
         let have_env = CreateEnvironmentBlock(&mut environment, Some(token), false).is_ok();
         let mut command = wide(command);
@@ -474,6 +492,8 @@ unsafe fn create_process(token: HANDLE, command: &str) -> Result<PROCESS_INFORMA
         let startup = STARTUPINFOW {
             cb: size_of::<STARTUPINFOW>() as u32,
             lpDesktop: PWSTR(desktop.as_mut_ptr()),
+            dwFlags: STARTF_USESTDHANDLES,
+            hStdInput: reading,
             ..Default::default()
         };
         let mut info = PROCESS_INFORMATION::default();
@@ -483,7 +503,7 @@ unsafe fn create_process(token: HANDLE, command: &str) -> Result<PROCESS_INFORMA
             Some(PWSTR(command.as_mut_ptr())),
             None,
             None,
-            false,
+            true, // for the pipe
             NORMAL_PRIORITY_CLASS | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
             if have_env { Some(environment) } else { None },
             PCWSTR::null(),
@@ -494,11 +514,18 @@ unsafe fn create_process(token: HANDLE, command: &str) -> Result<PROCESS_INFORMA
             let _ = DestroyEnvironmentBlock(environment);
         }
         created?;
+        drop(reader); // the helper has its own copy now
+        // One short line: it fits in the pipe whether or not the helper has
+        // started reading.
+        if let Err(e) = writeln!(writer, "{internal_key}") {
+            stop_process(&info);
+            return Err(e).context("could not hand the helper its key");
+        }
         Ok(info)
     }
 }
 
-/// Launches the helper (`owndesk desktop <port> <internal key>`) as
+/// Launches the helper (`owndesk desktop <port> -`, key on stdin) as
 /// LocalSystem inside the given console session, so it can reach that
 /// session's desktops.
 unsafe fn launch_in_console_session(session: u32, internal_key: &str) -> Result<PROCESS_INFORMATION> {
@@ -542,10 +569,63 @@ unsafe fn launch_in_console_session(session: u32, internal_key: &str) -> Result<
         }
 
         let exe = std::env::current_exe()?;
-        let command = format!("\"{}\" desktop {HELPER_PORT} {internal_key}", exe.to_string_lossy());
+        let command = format!("\"{}\" desktop {HELPER_PORT} {KEY_ON_STDIN}", exe.to_string_lossy());
         log("launch: calling CreateProcessAsUserW");
-        let result = create_process(token, &command);
+        let result = create_process(token, &command, internal_key);
         let _ = CloseHandle(token);
         result.context("could not start the helper in the console session")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Starts a real window helper the way the service does (as this account
+    /// instead of the signed-in user) and checks that the key reached it down
+    /// the pipe, and is nowhere on its command line. Needs the built program,
+    /// so it is run on request: `cargo test --release -- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_helper_gets_its_key_on_standard_input_not_its_command_line() {
+        use std::io::{Read, Write};
+        let exe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("release").join("owndesk.exe");
+        assert!(exe.exists(), "build the host first: cargo build --release");
+        let port = 18197;
+        let key = "pipe-test-key-0123456789";
+        let command = format!("\"{}\" window-helper {port} {KEY_ON_STDIN}", exe.display());
+        assert!(!command.contains(key));
+
+        let helper = unsafe {
+            let mut mine = HANDLE::default();
+            OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut mine).unwrap();
+            let mut primary = HANDLE::default();
+            DuplicateTokenEx(mine, TOKEN_ALL_ACCESS, None, SecurityIdentification, TokenPrimary, &mut primary).unwrap();
+            let started = create_process(primary, &command, key);
+            let _ = CloseHandle(primary);
+            let _ = CloseHandle(mine);
+            started.expect("the helper started")
+        };
+
+        let ask = |with: &str| -> Option<String> {
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+            stream.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+            write!(stream, "GET /api/windows HTTP/1.1\r\nhost: 127.0.0.1\r\nx-owndesk-key: {with}\r\nconnection: close\r\n\r\n").ok()?;
+            let mut reply = String::new();
+            let _ = stream.read_to_string(&mut reply);
+            reply.lines().next().map(str::to_string)
+        };
+        let mut right = None;
+        for _ in 0..50 {
+            right = ask(key);
+            if right.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let wrong = ask("some-other-key-0123456789");
+        unsafe { stop_process(&helper) };
+        assert_eq!(right.as_deref(), Some("HTTP/1.1 200 OK"), "the key sent down the pipe is the helper's key");
+        assert_eq!(wrong.as_deref(), Some("HTTP/1.1 401 Unauthorized"));
     }
 }

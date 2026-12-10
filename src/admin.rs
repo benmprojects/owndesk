@@ -149,10 +149,11 @@ fn list() -> Result<()> {
 
 fn revoke(args: &[String]) -> Result<()> {
     let Some(what) = args.first() else { bail!("usage: owndesk revoke <device id or name>") };
-    let mut devices = store::load_devices();
-    let device = store::lookup(&mut devices, what)?.clone();
-    devices.retain(|d| d.id != device.id);
-    store::save_devices(&devices)?;
+    let device = store::update_devices(|devices| {
+        let device = store::lookup(devices, what)?.clone();
+        devices.retain(|d| d.id != device.id);
+        Ok(device)
+    })?;
     audit::record(Event::Revoked, &format!("removed \"{}\" ({})", device.name, device.id));
     println!("Removed \"{}\" ({}). If it is connected, its session ends within a few seconds.", device.name, device.id);
     Ok(())
@@ -165,25 +166,25 @@ fn set(args: &[String]) -> Result<()> {
     if args.len() < 2 {
         bail!("say what to change, e.g. `owndesk set {what} unattended=on`");
     }
-    let mut devices = store::load_devices();
-    let device = store::lookup(&mut devices, what)?;
-    for change in &args[1..] {
-        let Some((field, value)) = change.split_once('=') else { bail!("expected field=on|off, got {change}") };
-        let on = match value.to_ascii_lowercase().as_str() {
-            "on" | "yes" | "true" => true,
-            "off" | "no" | "false" => false,
-            _ => bail!("{change}: use on or off"),
-        };
-        match field.to_ascii_lowercase().as_str() {
-            "control" => device.perms.control = on,
-            "unattended" => device.perms.unattended = on,
-            "clipboard" => device.perms.clipboard = on,
-            "files" => device.perms.files = on,
-            _ => bail!("unknown permission {field} (control, unattended, clipboard, files)"),
+    let summary = store::update_devices(|devices| {
+        let device = store::lookup(devices, what)?;
+        for change in &args[1..] {
+            let Some((field, value)) = change.split_once('=') else { bail!("expected field=on|off, got {change}") };
+            let on = match value.to_ascii_lowercase().as_str() {
+                "on" | "yes" | "true" => true,
+                "off" | "no" | "false" => false,
+                _ => bail!("{change}: use on or off"),
+            };
+            match field.to_ascii_lowercase().as_str() {
+                "control" => device.perms.control = on,
+                "unattended" => device.perms.unattended = on,
+                "clipboard" => device.perms.clipboard = on,
+                "files" => device.perms.files = on,
+                _ => bail!("unknown permission {field} (control, unattended, clipboard, files)"),
+            }
         }
-    }
-    let summary = format!("\"{}\" ({}) now allowed: {}", device.name, device.id, device.perms.describe());
-    store::save_devices(&devices)?;
+        Ok(format!("\"{}\" ({}) now allowed: {}", device.name, device.id, device.perms.describe()))
+    })?;
     audit::record(Event::Changed, &summary);
     println!("{summary}");
     Ok(())

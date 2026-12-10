@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What OwnDesk's FileProvider may hand to another app, and nothing else:
+     a photo taken for a file picker (the app's own folder on shared storage,
+     Android/data/<app>/files) and a downloaded update for Android's installer
+     (the app's cache). build-android.ps1 copies this over the generated file
+     of the same name, which let the provider reach all of shared storage. -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+  <external-files-path name="my_images" path="." />
+  <cache-path name="my_cache_images" path="." />
+</paths>

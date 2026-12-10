@@ -16,10 +16,12 @@
 //!
 //! Everything that changes the host (pairing codes, devices, permissions, the
 //! rendezvous server) needs administrator rights, as on the command line. The
-//! app starts `owndesk-host.exe app-do <port> <token>` elevated (Windows asks
-//! the person to approve), and the two talk over a localhost connection the
-//! app opened: the request goes one way and the result (a pairing link, say)
+//! app starts `owndesk-host.exe app-do <port>` elevated (Windows asks the
+//! person to approve), and the two talk over a localhost connection the app
+//! opened: the request goes one way and the result (a pairing link, say)
 //! comes back, without either being written anywhere other users could read.
+//! Nothing secret is on the command line; the app knows it is talking to the
+//! program it started by that program's process id.
 //!
 //! What the page *shows* needs no approval: the service's helper keeps a small
 //! status file (`%ProgramData%\owndesk-public\status.json`, read-only to
@@ -65,15 +67,12 @@ fn here() -> Result<PathBuf> {
 
 // ── requests from the app ───────────────────────────────────────────────────
 
-/// `owndesk app-do <port> <token>`: connects back to the app, takes one
+/// `owndesk app-do <port>`: connects back to the app, takes one
 /// request and answers it.
 pub fn run(args: &[String]) -> Result<()> {
-    let (Some(port), Some(token)) = (args.get(1).and_then(|p| p.parse::<u16>().ok()), args.get(2)) else {
-        bail!("app-do is run by the OwnDesk app")
-    };
+    let Some(port) = args.get(1).and_then(|p| p.parse::<u16>().ok()) else { bail!("app-do is run by the OwnDesk app") };
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).context("the app is not waiting for this")?;
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
-    writeln!(stream, "{token}")?;
     let mut line = String::new();
     BufReader::new(stream.try_clone()?).read_line(&mut line)?;
     let reply = match serde_json::from_str::<Value>(&line).map_err(anyhow::Error::from).and_then(|request| handle(&request)) {
@@ -117,24 +116,25 @@ fn handle(request: &Value) -> Result<Value> {
             Ok(json!({ "url": url, "expires": store::now_secs() + minutes * 60, "perms": perms }))
         }
         "revoke" => {
-            let mut devices = store::load_devices();
-            let device = store::lookup(&mut devices, &text("device"))?.clone();
-            devices.retain(|d| d.id != device.id);
-            store::save_devices(&devices)?;
+            let device = store::update_devices(|devices| {
+                let device = store::lookup(devices, &text("device"))?.clone();
+                devices.retain(|d| d.id != device.id);
+                Ok(device)
+            })?;
             audit::record(Event::Revoked, &format!("removed \"{}\" ({})", device.name, device.id));
             Ok(json!({}))
         }
         "set" => {
-            let mut devices = store::load_devices();
-            let device = store::lookup(&mut devices, &text("device"))?;
-            device.perms = store::Perms {
-                control: flag("control", device.perms.control),
-                clipboard: flag("clipboard", device.perms.clipboard),
-                files: flag("files", device.perms.files),
-                unattended: flag("unattended", device.perms.unattended),
-            };
-            let summary = format!("\"{}\" ({}) now allowed: {}", device.name, device.id, device.perms.describe());
-            store::save_devices(&devices)?;
+            let summary = store::update_devices(|devices| {
+                let device = store::lookup(devices, &text("device"))?;
+                device.perms = store::Perms {
+                    control: flag("control", device.perms.control),
+                    clipboard: flag("clipboard", device.perms.clipboard),
+                    files: flag("files", device.perms.files),
+                    unattended: flag("unattended", device.perms.unattended),
+                };
+                Ok(format!("\"{}\" ({}) now allowed: {}", device.name, device.id, device.perms.describe()))
+            })?;
             audit::record(Event::Changed, &summary);
             Ok(json!({}))
         }
@@ -341,13 +341,12 @@ fn public_dir() -> PathBuf {
 /// service's helper for as long as it lives.
 pub async fn publish_status(fingerprint: String, port: u16) {
     let dir = public_dir();
-    if std::fs::create_dir_all(&dir).is_ok() {
-        // Ordinary users may read it; only the system and administrators write.
-        let _ = std::process::Command::new("icacls")
-            .arg(&dir)
-            .args(["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "/grant:r", "*S-1-5-32-545:(OI)(CI)RX"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
+    // Ordinary users may read it; only the system and administrators own or
+    // write it. Without that, nothing is published: writing into a folder
+    // somebody else controls would let them point the file anywhere.
+    if let Err(e) = crate::folder::guard_public(&dir) {
+        audit::record(Event::Changed, &format!("the status folder {} could not be made safe, so the app's This PC page will show less: {e:#}", dir.display()));
+        return;
     }
     let path = dir.join("status.json");
     let mut written = String::new();

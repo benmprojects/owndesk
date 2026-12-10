@@ -61,8 +61,9 @@ const MAX_HEIGHT: usize = 2160;
 pub(crate) fn hlog(msg: &str) {
     use std::io::Write;
     let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string());
+    // Never create the folder here: whoever creates it owns it, and this can
+    // run as an ordinary user. `store::data_dir` makes it, closed.
     let dir = std::path::Path::new(&base).join("owndesk");
-    let _ = std::fs::create_dir_all(&dir);
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("helper.log")) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

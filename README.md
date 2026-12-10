@@ -72,6 +72,18 @@ Android 11 or later, and black-screen mode Android 14 or later.
   addresses, and locks out repeated failed sign-ins. Video and sound are
   WebRTC (DTLS-SRTP); everything else is HTTPS pinned to the PC's
   certificate.
+- **A browser is weaker than the app.** The app checks the PC's certificate
+  itself on every connection. A page in a browser cannot see the certificate
+  at all, and the PC's self-signed certificate makes the browser show a
+  warning you have to click through whether or not anyone is in the way. So
+  someone who controls the network between a browser and the PC could stand
+  in the middle of a browser session, and see and type what you do. Use the
+  browser viewer only on a network you trust (your own, or Tailscale); the
+  viewer page says so. The app is not affected.
+- **The PC's key and device list** live in `%ProgramData%\owndesk`, a folder
+  that only Administrators and SYSTEM own or can open. The host creates it
+  that way, puts right one that isn't, and sets aside (rather than adopts) a
+  folder some other account made before the host was installed.
 - **A rendezvous server, if you set one up, is not trusted with anything.**
   It joins a device to a host and passes bytes between them. Those bytes are
   the same HTTPS connection, pinned to the host's certificate, so the server

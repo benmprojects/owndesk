@@ -105,7 +105,7 @@ pub fn list() -> Result<Vec<App>> {
         .collect();
     out.sort_by_key(|a| a.name.to_lowercase());
     out.dedup_by(|a, b| a.id == b.id);
-    *KNOWN.lock().unwrap() = known;
+    *KNOWN.lock().unwrap_or_else(|e| e.into_inner()) = known;
     Ok(out)
 }
 
@@ -118,7 +118,7 @@ static ICONS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, Option
 pub fn icons(ids: &[String]) -> Result<std::collections::HashMap<String, String>> {
     use windows::Win32::UI::Shell::SHCreateItemInKnownFolder;
     let wanted: Vec<(String, String)> = {
-        let known = KNOWN.lock().unwrap();
+        let known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
         ids.iter()
             .take(100)
             .filter_map(|id| known.iter().find(|(k, _)| k == id).cloned())
@@ -127,7 +127,7 @@ pub fn icons(ids: &[String]) -> Result<std::collections::HashMap<String, String>
     with_com(move || {
         let mut out = std::collections::HashMap::new();
         for (id, parsing) in wanted {
-            let cached = ICONS.lock().unwrap().get(&parsing).cloned();
+            let cached = ICONS.lock().unwrap_or_else(|e| e.into_inner()).get(&parsing).cloned();
             let icon = match cached {
                 Some(icon) => icon,
                 None => {
@@ -136,7 +136,7 @@ pub fn icons(ids: &[String]) -> Result<std::collections::HashMap<String, String>
                             .ok()
                             .and_then(|f| shell_icon(&f))
                     };
-                    ICONS.lock().unwrap().insert(parsing, icon.clone());
+                    ICONS.lock().unwrap_or_else(|e| e.into_inner()).insert(parsing, icon.clone());
                     icon
                 }
             };
@@ -184,7 +184,7 @@ fn unpremultiply(rows: &[u8], stride: usize, size: usize, bottom_up: bool) -> Ve
 
 /// Starts the app with this id (from the last `list`). Returns its name.
 pub fn launch(id: &str) -> Result<String> {
-    let lookup = |id: &str| KNOWN.lock().unwrap().iter().find(|(k, _)| k == id).map(|(_, p)| p.clone());
+    let lookup = |id: &str| KNOWN.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| k == id).map(|(_, p)| p.clone());
     let parsing = match lookup(id) {
         Some(p) => p,
         None => {

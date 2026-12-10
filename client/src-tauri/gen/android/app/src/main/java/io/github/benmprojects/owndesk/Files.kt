@@ -20,9 +20,30 @@ object Files {
 
   fun setClipboard(context: Context, text: String) {
     main.post {
-      val clipboard = context.getSystemService(ClipboardManager::class.java)
-      clipboard.setPrimaryClip(ClipData.newPlainText("OwnDesk", text))
+      // Android can refuse (very long text, for one): say so, rather than
+      // let it end the app or pass unnoticed.
+      try {
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        clipboard.setPrimaryClip(ClipData.newPlainText("OwnDesk", text))
+      } catch (e: Exception) {
+        Bridge.sendJson(JSONObject().put("t", "notice").put("s", "The phone couldn't take that on its clipboard: ${e.javaClass.simpleName}"))
+      }
     }
+  }
+
+  // The one kind of file that may be moved out of the app: a received file,
+  // "<id>.part" in the app's own uploads folder (phonehost/transfer.rs), with
+  // links resolved first. Anything else in the app's folders (the device key
+  // among them) or outside them is refused.
+  private fun received(context: Context, path: String): File {
+    val source = File(path).canonicalFile
+    val home = File(context.applicationInfo.dataDir).canonicalPath
+    val ok = source.path.startsWith(home + File.separator) &&
+      source.parentFile?.name == "uploads" &&
+      source.name.endsWith(".part") &&
+      source.isFile
+    if (!ok) throw SecurityException("not a file received by OwnDesk")
+    return source
   }
 
   // Moves a received file (in the app's own folder) into Downloads, where the
@@ -30,7 +51,7 @@ object Files {
   fun saveToDownloads(context: Context, path: String, name: String, id: String) {
     val reply = JSONObject().put("t", "saved").put("id", id)
     try {
-      val source = File(path)
+      val source = received(context, path)
       val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
         ?: "application/octet-stream"
       val values = ContentValues().apply {

@@ -99,6 +99,9 @@ object Streamer {
       // Keep the screen mirror (Android allows only one per permission): the
       // next viewer gets smooth video again without another prompt.
       display?.surface = null
+      // Nobody is watching: stop following the screen's rotation.
+      rotation?.let { context.getSystemService(DisplayManager::class.java).unregisterDisplayListener(it) }
+      rotation = null
     }
     Bridge.sendState()
   }
@@ -321,21 +324,25 @@ object Streamer {
   }
 
   // In smooth mode the mirror follows the screen; rotate the encoder with it.
-  private var watching = false
+  // The listener is there while a viewer is watching (start to stop).
+  private var rotation: DisplayManager.DisplayListener? = null
   private fun watchRotation() {
-    if (watching) return
-    watching = true
-    val manager = context.getSystemService(DisplayManager::class.java)
-    var size = screenSize()
-    manager.registerDisplayListener(object : DisplayManager.DisplayListener {
-      override fun onDisplayAdded(id: Int) {}
-      override fun onDisplayRemoved(id: Int) {}
-      override fun onDisplayChanged(id: Int) {
-        val now = screenSize()
-        if (now == size) return
-        size = now
-        synchronized(lock) { if (running && projection != null) { close(); open() } }
+    synchronized(lock) {
+      if (!running || rotation != null) return
+      val manager = context.getSystemService(DisplayManager::class.java)
+      var size = screenSize()
+      val listener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) {}
+        override fun onDisplayRemoved(id: Int) {}
+        override fun onDisplayChanged(id: Int) {
+          val now = screenSize()
+          if (now == size) return
+          size = now
+          synchronized(lock) { if (running && projection != null) { close(); open() } }
+        }
       }
-    }, main)
+      manager.registerDisplayListener(listener, main)
+      rotation = listener
+    }
   }
 }

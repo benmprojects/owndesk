@@ -208,7 +208,7 @@ struct Activated(std::sync::Mutex<Option<std_mpsc::Sender<()>>>);
 
 impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
     fn ActivateCompleted(&self, _operation: windows::core::Ref<'_, IActivateAudioInterfaceAsyncOperation>) -> windows::core::Result<()> {
-        if let Some(done) = self.0.lock().unwrap().take() {
+        if let Some(done) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = done.send(());
         }
         Ok(())

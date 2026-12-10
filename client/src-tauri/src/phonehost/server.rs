@@ -435,10 +435,12 @@ fn devices_json() -> Value {
 #[tauri::command]
 pub async fn phone_host_revoke(id: String) -> Result<Value, String> {
     setup();
-    let mut devices = store::load_devices();
-    let device = store::lookup(&mut devices, &id).map_err(err)?.clone();
-    devices.retain(|d| d.id != device.id);
-    store::save_devices(&devices).map_err(err)?;
+    let device = store::update_devices(|devices| {
+        let device = store::lookup(devices, &id)?.clone();
+        devices.retain(|d| d.id != device.id);
+        Ok(device)
+    })
+    .map_err(err)?;
     super::session::end_device(&device.id, "This device was removed on the phone.");
     audit::record(Event::Revoked, &format!("removed \"{}\" ({})", device.name, device.id));
     #[cfg(target_os = "android")]
@@ -451,12 +453,13 @@ pub async fn phone_host_revoke(id: String) -> Result<Value, String> {
 #[tauri::command]
 pub async fn phone_host_set(id: String, perms: store::Perms) -> Result<Value, String> {
     setup();
-    let mut devices = store::load_devices();
-    let device = store::lookup(&mut devices, &id).map_err(err)?;
-    let before = device.perms;
-    device.perms = perms;
-    let (name, device_id) = (device.name.clone(), device.id.clone());
-    store::save_devices(&devices).map_err(err)?;
+    let (name, device_id, before) = store::update_devices(|devices| {
+        let device = store::lookup(devices, &id)?;
+        let before = device.perms;
+        device.perms = perms;
+        Ok((device.name.clone(), device.id.clone(), before))
+    })
+    .map_err(err)?;
     audit::record(Event::Changed, &format!("\"{name}\" ({device_id}): {} -> {}", before.describe(), perms.describe()));
     Ok(devices_json())
 }
