@@ -5,6 +5,9 @@
 //
 // Or point it at a deployed one: OWNDESK_RV=https://… OWNDESK_KEY=… node test.mjs
 import assert from "node:assert/strict";
+import http from "node:http";
+import https from "node:https";
+import { randomBytes } from "node:crypto";
 
 const base = (process.env.OWNDESK_RV || "http://127.0.0.1:8787").replace(/\/$/, "");
 const key = process.env.OWNDESK_KEY || "dev-key-0123456789abcdef";
@@ -27,6 +30,17 @@ const socket = (path, headers = auth) => new Promise((resolve, reject) => {
     s.waiting.push(data => { clearTimeout(timer); yes(data); });
   });
   s.closed = new Promise(yes => s.addEventListener("close", e => yes(e.code)));
+});
+// A WebSocket that never answers a close, like a host whose network vanished.
+const silent = path => new Promise((resolve, reject) => {
+  const to = new URL(base + path);
+  const request = (to.protocol === "https:" ? https : http).request(to, {
+    headers: { ...auth, connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": randomBytes(16).toString("base64") },
+  });
+  request.on("upgrade", (_, raw) => { raw.on("error", () => {}); raw.resume(); resolve(raw); });
+  request.on("response", reply => { reply.resume(); reject(new Error(`${path} answered ${reply.statusCode}`)); });
+  request.on("error", reject);
+  request.end();
 });
 const step = async (name, run) => { await run(); console.log(`ok  ${name}`); };
 
@@ -117,6 +131,25 @@ await step("a newer host connection replaces the old one", async () => {
   await newer.closed;
   await new Promise(r => setTimeout(r, 300));
   assert.deepEqual(await (await get(`/v1/status/${host}`)).json(), { online: false });
+});
+
+await step("a host connection that vanished without closing doesn't stand in for the live one", async () => {
+  const roaming = "TestHost_" + Math.random().toString(36).slice(2).padEnd(20, "y");
+  const gone = await silent(`/v1/host/${roaming}`);
+  const live = await socket(`/v1/host/${roaming}`); // replaces it; the old end never answers
+  assert.deepEqual(await (await get(`/v1/status/${roaming}`)).json(), { online: true });
+  const device = await socket(`/v1/connect/${roaming}`);
+  const open = JSON.parse(await live.next());
+  assert.equal(open.t, "open");
+  const end = await socket(`/v1/host/${roaming}/tunnel/${open.id}`);
+  assert.equal(await device.next(), "ready");
+  for (const s of [device, end, live]) s.close(1000);
+  await live.closed;
+  await new Promise(r => setTimeout(r, 300));
+  // Only the dead connection is left: the host is offline, not an error.
+  assert.deepEqual(await (await get(`/v1/status/${roaming}`)).json(), { online: false });
+  await assert.rejects(silent(`/v1/connect/${roaming}`), /answered 503/);
+  gone.destroy();
 });
 
 console.log("all passed");

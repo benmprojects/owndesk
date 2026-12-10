@@ -20,6 +20,7 @@ import { DurableObject } from "cloudflare:workers";
 const HOST_ID = /^[A-Za-z0-9_-]{20,64}$/;
 const MAX_TUNNELS = 32; // per host, open at once
 const TURN_TTL = 86400; // seconds a relay credential lasts
+const OPEN = 1; // a WebSocket's readyState while it can still send
 
 const text = (body, status = 200) => new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8" } });
 const json = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
@@ -84,8 +85,17 @@ export class HostRoom extends DurableObject {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
+  // The host's live standing connection: the newest one that is still open.
+  // One that was replaced, or whose network vanished, stays in the list
+  // half-closed until its far end answers, which may be never.
   control() {
-    return this.ctx.getWebSockets("control")[0] || null;
+    let live = null;
+    for (const ws of this.ctx.getWebSockets("control")) {
+      if (ws.readyState !== OPEN) continue;
+      const at = ws.deserializeAttachment()?.at || 0;
+      if (!live || at >= live.at) live = { ws, at };
+    }
+    return live ? live.ws : null;
   }
 
   // The other end of a tunnel: sockets tagged with the same tunnel id.
@@ -109,16 +119,21 @@ export class HostRoom extends DurableObject {
 
     if (what === "host" && parts.length === 3) {
       // The host's standing connection. A new one replaces the old.
-      for (const old of this.ctx.getWebSockets("control")) old.close(4000, "replaced by a newer connection");
-      return this.accept(["control"], { role: "control" })[1];
+      for (const old of this.ctx.getWebSockets("control")) {
+        try { old.close(4000, "replaced by a newer connection"); } catch {}
+      }
+      return this.accept(["control"], { role: "control", at: Date.now() })[1];
     }
 
     if (what === "host" && sub === "tunnel" && id && parts.length === 5) {
       const client = this.ctx.getWebSockets(`t:${id}`).find(s => s.deserializeAttachment()?.role === "client");
       if (!client) return text("That connection is gone.\n", 404);
       if (this.ctx.getWebSockets(`t:${id}`).length > 1) return text("That connection is taken.\n", 409);
-      const [, response] = this.accept(["tunnel", `t:${id}`], { role: "host", id });
-      client.send("ready");
+      const [end, response] = this.accept(["tunnel", `t:${id}`], { role: "host", id });
+      try { client.send("ready"); } catch {
+        // The device gave up while the host was on its way.
+        end.close(1011, "the other end went away");
+      }
       return response;
     }
 
@@ -128,10 +143,15 @@ export class HostRoom extends DurableObject {
       const open = this.ctx.getWebSockets("tunnel").filter(s => s.deserializeAttachment()?.role === "client").length;
       if (open >= MAX_TUNNELS) return text("Too many connections to that host.\n", 429);
       const tunnel = crypto.randomUUID().replaceAll("-", "");
-      const [, response] = this.accept(["tunnel", `t:${tunnel}`], { role: "client", id: tunnel });
-      // The caller's address is for the host's log and lockouts only.
-      control.send(JSON.stringify({ t: "open", id: tunnel, ip: request.headers.get("cf-connecting-ip") || "" }));
-      return response;
+      // Tell the host first, so a connection that turns out to be dead costs
+      // nothing. The caller's address is for the host's log and lockouts only.
+      try {
+        control.send(JSON.stringify({ t: "open", id: tunnel, ip: request.headers.get("cf-connecting-ip") || "" }));
+      } catch {
+        try { control.close(1011, "could not be reached"); } catch {}
+        return text("That host is not connected to the rendezvous server.\n", 503);
+      }
+      return this.accept(["tunnel", `t:${tunnel}`], { role: "client", id: tunnel })[1];
     }
 
     return text("Not found.\n", 404);
@@ -143,7 +163,9 @@ export class HostRoom extends DurableObject {
       if (typeof message !== "string") return;
       let ask;
       try { ask = JSON.parse(message); } catch { return; }
-      if (ask.t === "ice") ws.send(JSON.stringify({ t: "ice", n: ask.n, ...(await iceServers(this.env)) }));
+      if (ask.t !== "ice") return;
+      const reply = JSON.stringify({ t: "ice", n: ask.n, ...(await iceServers(this.env)) });
+      try { ws.send(reply); } catch {} // it may have closed while we asked
       return;
     }
     const peer = this.other(ws, who.id);
@@ -157,9 +179,11 @@ export class HostRoom extends DurableObject {
 
   async webSocketClose(ws, code) {
     const who = ws.deserializeAttachment() || {};
-    if (who.role === "control") return;
-    const peer = this.other(ws, who.id);
-    try { peer?.close(1000, "closed"); } catch {}
+    if (who.role !== "control") {
+      const peer = this.other(ws, who.id);
+      try { peer?.close(1000, "closed"); } catch {}
+    }
+    // Answer the close, so the socket leaves this object's list.
     try { ws.close(code === 1005 || code === 1006 ? 1000 : code, "closed"); } catch {}
   }
 
