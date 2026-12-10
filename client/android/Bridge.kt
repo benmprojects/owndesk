@@ -200,7 +200,9 @@ object Bridge {
         // The Accessibility service may refuse (just after the screen went
         // off under the black screen: see remoteWaking).
         val service = OwnDeskAccessibility.instance
-        if (service == null || service.remoteWaking()) WakeActivity.wake(context, unlock = message.optBoolean("unlock"))
+        val unlock = message.optBoolean("unlock")
+        if (service == null) WakeActivity.wake(context, unlock)
+        else if (service.remoteWaking()) { if (unlock) service.openPinEntry() else WakeActivity.wake(context, unlock = false) }
       }
       "state" -> sendState()
       "sound" -> {

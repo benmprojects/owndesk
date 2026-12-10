@@ -37,6 +37,9 @@ class OwnDeskAccessibility : AccessibilityService() {
     // The packages that draw the lock screen and its PIN pad: Android's System
     // UI (Samsung's One UI included), and the separate keyguard of old versions.
     private val LOCK_SCREEN = setOf("com.android.systemui", "com.android.keyguard")
+
+    // What lock screens call the PIN pad's delete key.
+    private val DELETE_KEY = listOf("delete", "backspace", "del", "erase")
   }
 
   sealed class Shot {
@@ -87,6 +90,7 @@ class OwnDeskAccessibility : AccessibilityService() {
   private fun shutDown() {
     instance = null
     main.removeCallbacks(forgetTyped)
+    main.removeCallbacks(swipeForPin)
     forgetPassword()
     modifiers.clear()
     stroke = null
@@ -180,6 +184,7 @@ class OwnDeskAccessibility : AccessibilityService() {
   fun sessionEnded() {
     main.post {
       main.removeCallbacks(forgetTyped)
+      main.removeCallbacks(swipeForPin)
       forgetPassword()
       modifiers.clear()
       stroke = null
@@ -456,7 +461,7 @@ class OwnDeskAccessibility : AccessibilityService() {
       "power" -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
       "lock" -> performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
       "wake" -> if (remoteWaking()) WakeActivity.wake(this, unlock = false)
-      "unlock" -> if (remoteWaking()) WakeActivity.wake(this, unlock = true)
+      "unlock" -> if (remoteWaking()) openPinEntry()
     }
   }
 
@@ -680,20 +685,41 @@ class OwnDeskAccessibility : AccessibilityService() {
   private fun pin(d: String) {
     val names = when (d) {
       "ok" -> listOf("ok", "enter", "done", "confirm", "unlock")
-      "del" -> listOf("delete", "backspace", "del", "erase")
+      "del" -> DELETE_KEY
       else -> listOf(d)
     }
     val key = findKey(names)
     if (key == null) {
       // Not showing the PIN entry yet: wake the phone and ask for it.
       if (!remoteWaking()) return
-      WakeActivity.wake(this, unlock = true)
+      openPinEntry()
       Bridge.sendJson(JSONObject().put("t", "notice").put("s", "Opening the phone's PIN entry. Press the key again once the PIN pad shows."))
       return
     }
     var target: AccessibilityNodeInfo? = key
     while (target != null && !target.isClickable) target = target.parent
     (target ?: key).performAction(AccessibilityNodeInfo.ACTION_CLICK)
+  }
+
+  // Brings up the lock screen's PIN entry (Unlock, or a PIN key with no pad
+  // showing). Android is asked first (WakeActivity), which does it from a
+  // sleeping screen. With the screen already on at the lock screen that
+  // request is ignored (seen on Samsung), so if no PIN pad has appeared a
+  // moment later, the lock screen is swiped up as a finger would do it.
+  fun openPinEntry() {
+    WakeActivity.wake(this, unlock = true)
+    main.removeCallbacks(swipeForPin)
+    main.postDelayed(swipeForPin, 1500)
+  }
+
+  private val swipeForPin = Runnable {
+    val awake = getSystemService(android.os.PowerManager::class.java).isInteractive
+    val locked = getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked
+    if (!awake || !locked || findKey(DELETE_KEY) != null) return@Runnable
+    val (w, h) = screen()
+    val path = Path().apply { moveTo(w / 2, h * 0.8f); lineTo(w / 2, h * 0.25f) }
+    dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 220)).build(), null, null)
+    Diag.log("PIN entry: swiped the lock screen up")
   }
 
   // Looks for a key in the lock screen's own windows only: those whose

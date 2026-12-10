@@ -94,8 +94,8 @@ class WakeActivity : Activity() {
     if (intent.getBooleanExtra("unlock", false) && keyguard.isKeyguardLocked) {
       keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
         override fun onDismissSucceeded() { done() }
-        override fun onDismissCancelled() { done() }
-        override fun onDismissError() { done() }
+        override fun onDismissCancelled() { Diag.log("PIN entry: Android's request was cancelled"); done() }
+        override fun onDismissError() { Diag.log("PIN entry: Android refused the request"); done() }
       })
     } else {
       Handler(Looper.getMainLooper()).postDelayed({ done() }, 400)
