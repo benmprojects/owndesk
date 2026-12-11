@@ -261,6 +261,11 @@ pub struct Perms {
     pub files: bool,
     /// Connect without the person at the PC accepting.
     pub unattended: bool,
+    /// Look through the PC's folders and copy, make, rename and delete files
+    /// anywhere the signed-in person can (the file manager). Off unless it is
+    /// turned on for the device: a pairing made before this existed has it off.
+    #[serde(default)]
+    pub browse: bool,
 }
 
 impl Perms {
@@ -271,6 +276,9 @@ impl Perms {
         }
         if self.files {
             parts.push("files");
+        }
+        if self.browse {
+            parts.push("browse files");
         }
         parts.push(if self.unattended { "unattended" } else { "asks first" });
         parts.join(", ")

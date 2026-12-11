@@ -12,6 +12,7 @@ mod appwindow;
 #[cfg(windows)]
 #[path = "../../../src/clipwin.rs"]
 mod clipwin;
+mod filemgr;
 #[cfg(target_os = "android")]
 mod keystore;
 mod link;
@@ -526,6 +527,13 @@ pub fn run() {
         transfer::clip_send,
         transfer::send_files,
         transfer::get_files,
+        filemgr::fs_list,
+        filemgr::fs_mkdir,
+        filemgr::fs_rename,
+        filemgr::fs_delete,
+        filemgr::fs_upload,
+        filemgr::fs_download,
+        filemgr::fs_cancel,
         transfer::show_in_folder,
         link::link_probe,
         link::save_link_report,
@@ -571,6 +579,13 @@ pub fn run() {
         transfer::clip_send,
         transfer::send_files,
         transfer::get_files,
+        filemgr::fs_list,
+        filemgr::fs_mkdir,
+        filemgr::fs_rename,
+        filemgr::fs_delete,
+        filemgr::fs_upload,
+        filemgr::fs_download,
+        filemgr::fs_cancel,
         link::link_probe,
         link::save_link_report,
         link::link_reports,

@@ -4,7 +4,7 @@
 //! owndesk pair [--unattended] [--view-only] [--minutes N] [--port P] [--address IP]
 //! owndesk devices
 //! owndesk revoke <device>
-//! owndesk set <device> control=on|off unattended=on|off clipboard=on|off files=on|off
+//! owndesk set <device> control=on|off unattended=on|off clipboard=on|off files=on|off browse=on|off
 //! owndesk rendezvous [set <address> <key> | off]
 //! ```
 //!
@@ -89,7 +89,7 @@ pub fn run(args: &[String]) -> Result<()> {
 }
 
 fn pair(args: &[String]) -> Result<()> {
-    let mut perms = store::Perms { control: true, clipboard: true, files: true, unattended: false };
+    let mut perms = store::Perms { control: true, clipboard: true, files: true, unattended: false, browse: false };
     let (mut minutes, mut port, mut address) = (10u64, 8080u16, None);
     let mut i = 0;
     while i < args.len() {
@@ -161,7 +161,7 @@ fn revoke(args: &[String]) -> Result<()> {
 
 fn set(args: &[String]) -> Result<()> {
     let Some(what) = args.first() else {
-        bail!("usage: owndesk set <device> control=on|off unattended=on|off clipboard=on|off files=on|off")
+        bail!("usage: owndesk set <device> control=on|off unattended=on|off clipboard=on|off files=on|off browse=on|off")
     };
     if args.len() < 2 {
         bail!("say what to change, e.g. `owndesk set {what} unattended=on`");
@@ -180,7 +180,8 @@ fn set(args: &[String]) -> Result<()> {
                 "unattended" => device.perms.unattended = on,
                 "clipboard" => device.perms.clipboard = on,
                 "files" => device.perms.files = on,
-                _ => bail!("unknown permission {field} (control, unattended, clipboard, files)"),
+                "browse" => device.perms.browse = on,
+                _ => bail!("unknown permission {field} (control, unattended, clipboard, files, browse)"),
             }
         }
         Ok(format!("\"{}\" ({}) now allowed: {}", device.name, device.id, device.perms.describe()))

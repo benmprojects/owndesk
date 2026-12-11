@@ -12,11 +12,13 @@ mod clipwin;
 mod consent;
 mod desktop;
 mod encoder;
+mod files;
 mod folder;
 mod indicator;
 mod input;
 mod keys;
 mod library;
+mod privacy;
 mod rendezvous;
 mod service;
 mod session;
@@ -223,6 +225,81 @@ fn audit_transfer(path: &str, who: &str, reply: &[u8]) {
     }
 }
 
+// ── The file manager ────────────────────────────────────────────────────────
+// Looking through the PC's folders and changing what is in them (files.rs),
+// for a device with the "browse files" permission. Done in the signed-in
+// user's session like the clipboard and files above.
+
+/// The file manager, for a device with a session open.
+async fn fs_api(auth::Authed(device): auth::Authed, method: axum::http::Method, uri: axum::http::Uri, body: bytes::Bytes) -> Response {
+    let path = uri.path().to_string();
+    let pq = uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_else(|| path.clone());
+    if !device.perms.browse {
+        return (StatusCode::FORBIDDEN, "this device is not allowed to browse this PC's files; turn on Browse files for it on the PC").into_response();
+    }
+    // Anything that changes the PC is part of controlling it.
+    if method == axum::http::Method::POST && !device.perms.control {
+        return (StatusCode::FORBIDDEN, "this device may only view this PC").into_response();
+    }
+    // Only alongside a session, so nothing gets around the consent prompt.
+    if !session::active_owners().contains(&device.id) && !proxied_owners().contains(&device.id) {
+        return (StatusCode::CONFLICT, "connect to the PC first").into_response();
+    }
+    let who = format!("\"{}\" ({})", device.name, device.id);
+    // A file leaving the PC is recorded as it starts to be read.
+    if path == "/api/fs/read" && uri.query().is_some_and(|q| q.split('&').any(|pair| pair == "offset=0")) {
+        let name = files::query_value(&pq, "path").unwrap_or_default();
+        audit::record(audit::Event::FileSent, &format!("{who} is copying \"{name}\" from this PC"));
+    }
+    let (status, kind, reply) = if let Some(key) = INTERNAL_KEY.get() {
+        match local_request_within(method.as_str(), &pq, key, Some(&body), Some(Duration::from_secs(120))).await {
+            Ok((status, reply)) => (status, if path == "/api/fs/read" { "application/octet-stream" } else { "application/json" }, reply),
+            Err(e) => {
+                return (StatusCode::SERVICE_UNAVAILABLE, format!("the PC's files are not available right now (is someone signed in?): {e:#}")).into_response();
+            }
+        }
+    } else {
+        files::handle(method.as_str(), &pq, body.to_vec()).await
+    };
+    if status == 200 {
+        audit_fs(&path, &who, &body, &reply);
+    }
+    (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), [(header::CONTENT_TYPE, kind)], reply).into_response()
+}
+
+/// Records what the file manager changed on the PC.
+fn audit_fs(path: &str, who: &str, body: &[u8], reply: &[u8]) {
+    let asked = serde_json::from_slice::<serde_json::Value>(body).unwrap_or_default();
+    let answered = serde_json::from_slice::<serde_json::Value>(reply).unwrap_or_default();
+    match path {
+        "/api/fs/done" => audit::record(
+            audit::Event::FileReceived,
+            &format!("{who} sent \"{}\" ({} bytes) to this PC", answered["path"].as_str().unwrap_or(""), answered["size"]),
+        ),
+        "/api/fs/mkdir" => audit::record(audit::Event::Changed, &format!("{who} made the folder \"{}\"", answered["path"].as_str().unwrap_or(""))),
+        "/api/fs/rename" => audit::record(
+            audit::Event::Changed,
+            &format!("{who} renamed \"{}\" to \"{}\"", asked["path"].as_str().unwrap_or(""), answered["path"].as_str().unwrap_or("")),
+        ),
+        "/api/fs/delete" => {
+            for gone in asked["paths"].as_array().into_iter().flatten() {
+                audit::record(audit::Event::Changed, &format!("{who} moved \"{}\" to the Recycle Bin", gone.as_str().unwrap_or("")));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The window helper's side of `fs_api`.
+async fn fs_internal(headers: HeaderMap, method: axum::http::Method, uri: axum::http::Uri, body: bytes::Bytes) -> Response {
+    if !authorised(&headers) {
+        return denied();
+    }
+    let pq = uri.path_and_query().map(|p| p.as_str().to_string()).unwrap_or_default();
+    let (status, kind, reply) = files::handle(method.as_str(), &pq, body.to_vec()).await;
+    (StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), [(header::CONTENT_TYPE, kind)], reply).into_response()
+}
+
 /// The window helper's side of `transfer_api`.
 async fn transfer_internal(headers: HeaderMap, method: axum::http::Method, uri: axum::http::Uri, body: bytes::Bytes) -> Response {
     if !authorised(&headers) {
@@ -246,6 +323,16 @@ where
         .route("/api/clipboard/image", any(handler.clone()).layer(DefaultBodyLimit::max(48 << 20)))
         .route("/api/clipboard/file", any(handler.clone()))
         .route("/api/files/{action}", any(handler).layer(DefaultBodyLimit::max(transfer::CHUNK + (64 << 10))))
+}
+
+fn fs_routes<S: Clone + Send + Sync + 'static, H, T>(router: Router<S>, handler: H) -> Router<S>
+where
+    H: axum::handler::Handler<T, S> + Clone,
+    T: 'static,
+{
+    use axum::extract::DefaultBodyLimit;
+    use axum::routing::any;
+    router.route("/api/fs/{action}", any(handler).layer(DefaultBodyLimit::max(transfer::CHUNK + (64 << 10))))
 }
 
 // ── App library ──────────────────────────────────────────────────────────────
@@ -714,6 +801,39 @@ async fn session_bar_internal(headers: HeaderMap, Json(request): Json<BarRequest
     }
 }
 
+/// In the window helper (the user's session): covers the screens for privacy
+/// mode for as long as the LocalSystem helper holds this request open. If the
+/// caller goes away, the handler is dropped and the cover with it.
+async fn privacy_cover_internal(headers: HeaderMap) -> Response {
+    if !authorised(&headers) {
+        return denied();
+    }
+    let Some(_cover) = privacy::cover() else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "could not cover the screens").into_response();
+    };
+    std::future::pending::<Response>().await
+}
+
+/// Covers the PC's screens for privacy mode until the returned value is
+/// dropped. Like the session bar, the cover belongs to the signed-in user's
+/// session: under the service, the window helper shows it.
+pub fn show_privacy_cover(runtime: &tokio::runtime::Handle) -> Option<Box<dyn Send>> {
+    if let Some(key) = INTERNAL_KEY.get() {
+        let key = key.clone();
+        let task = runtime.spawn(async move {
+            // The request stays open for as long as the cover shows. If it
+            // comes back (nobody is signed in yet, the window helper
+            // restarted), ask again for as long as privacy mode is wanted.
+            loop {
+                let _ = local_request_within("POST", "/api/privacy-cover", &key, None, None).await;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        });
+        return Some(Box::new(AbortOnDrop(task)));
+    }
+    privacy::cover().map(|cover| Box::new(cover) as Box<dyn Send>)
+}
+
 /// Stops a background task when dropped.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
@@ -872,7 +992,7 @@ owndesk pair [--unattended] [--view-only] [--minutes N] [--port P] [--address IP
                            show a QR code to pair a new device
 owndesk devices          list paired devices
 owndesk revoke <device>  remove a device (its session ends at once)
-owndesk set <device> unattended=on|off control=on|off clipboard=on|off files=on|off
+owndesk set <device> unattended=on|off control=on|off clipboard=on|off files=on|off browse=on|off
 owndesk rendezvous       show whether this PC can be reached away from home
 owndesk rendezvous set <address> <key>   use your rendezvous server
 owndesk rendezvous off   stop using it
@@ -929,8 +1049,10 @@ async fn serve(args: Vec<String>) -> anyhow::Result<()> {
             .route("/api/launch", post(launch_internal))
             .route("/api/session", post(start_session_internal))
             .route("/api/end", post(end_internal))
-            .route("/api/session-bar", post(session_bar_internal));
+            .route("/api/session-bar", post(session_bar_internal))
+            .route("/api/privacy-cover", post(privacy_cover_internal));
         let app = transfer_routes(app, transfer_internal);
+        let app = fs_routes(app, fs_internal);
         let listener = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], port))).await?;
         axum::serve(listener, app).await?; // no console to print to
         return Ok(());
@@ -958,6 +1080,7 @@ async fn serve(args: Vec<String>) -> anyhow::Result<()> {
         .route(auth::DOWNLOAD_PATH, get(download))
         .layer(axum::extract::DefaultBodyLimit::max(256 * 1024));
     let app = transfer_routes(app, transfer_api);
+    let app = fs_routes(app, fs_api);
 
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await?;
 
@@ -978,7 +1101,7 @@ async fn serve(args: Vec<String>) -> anyhow::Result<()> {
         }
         println!();
         // A fresh pairing code each start, so a new device can be added at once.
-        let perms = store::Perms { control: true, clipboard: true, files: true, unattended: false };
+        let perms = store::Perms { control: true, clipboard: true, files: true, unattended: false, browse: false };
         let code = store::new_pairing(perms, 10)?;
         admin::print_pairing(&code, perms, 10, port, None)?;
         println!();

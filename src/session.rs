@@ -274,6 +274,8 @@ struct Handler {
     lock_on_end: Arc<std::sync::atomic::AtomicBool>,
     /// A whole screen is shown, not one app (Ctrl+Alt+Del is for these).
     desktop: bool,
+    /// Privacy mode, for a device that controls a whole screen.
+    privacy: Option<Arc<crate::privacy::Privacy>>,
 }
 
 /// How long a paused connection may take to carry on before the session ends.
@@ -348,6 +350,7 @@ impl PeerConnectionEventHandler for Handler {
         let sound = self.sound.clone();
         let lock_on_end = Arc::clone(&self.lock_on_end);
         let desktop = self.desktop;
+        let privacy = self.privacy.clone();
         runtime().spawn(Box::pin(async move {
             while let Some(event) = channel.poll().await {
                 match event {
@@ -386,9 +389,31 @@ impl PeerConnectionEventHandler for Handler {
                             }
                             continue;
                         }
+                        // Privacy mode: cover the PC's own screens and
+                        // block its keyboard and mouse.
+                        if message.data.starts_with(br#"{"t":"privacy""#) {
+                            let on = serde_json::from_slice::<serde_json::Value>(&message.data)
+                                .map(|value| value["on"].as_bool().unwrap_or(false))
+                                .unwrap_or(false);
+                            match &privacy {
+                                Some(privacy) => privacy.set(on),
+                                None => {
+                                    let notice = serde_json::json!({ "t": "privacy", "on": false, "why": "Privacy mode is for a whole screen, not a single app." }).to_string();
+                                    let _ = channel.send_text(&notice).await;
+                                }
+                            }
+                            continue;
+                        }
                         let asked = if message.data.starts_with(br#"{"t":"lock""#) {
+                            // The viewer's own doing, not someone at the PC.
+                            if let Some(privacy) = &privacy {
+                                privacy.viewer_leaving();
+                            }
                             Some(if crate::keys::lock() { Ok(()) } else { Err("The PC couldn't be locked.") })
                         } else if message.data.starts_with(br#"{"t":"cad""#) {
+                            if let Some(privacy) = &privacy {
+                                privacy.viewer_leaving();
+                            }
                             Some(if desktop {
                                 crate::keys::ctrl_alt_del()
                             } else {
@@ -570,10 +595,22 @@ pub async fn create(
 
     // The desktop area on screen, shared so input lands where the picture shows.
     let shown: desktop::SharedRect = Default::default();
-    let input: InputSlot = Arc::new(Mutex::new(Some(match source {
+    let worker = match source {
         Source::Window(hwnd) => input::spawn_worker(hwnd),
         Source::Desktop(_) => input::spawn_desktop_worker(Arc::clone(&shown)),
-    })));
+    };
+    // What privacy mode has to say to the viewer. (One sender is kept for the
+    // whole session, so the channel never reads as closed.)
+    let (notes_tx, mut notes_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let privacy = (owner.control && matches!(source, Source::Desktop(_))).then(|| {
+        Arc::new(crate::privacy::Privacy::new(
+            notes_tx.clone(),
+            tokio::runtime::Handle::current(),
+            owner.name.clone(),
+        ))
+    });
+    let session_privacy = privacy.clone();
+    let input: InputSlot = Arc::new(Mutex::new(Some(worker)));
     let input_slot = Arc::clone(&input);
     let lock_on_end: Arc<std::sync::atomic::AtomicBool> = Default::default();
     let handler = Arc::new(Handler {
@@ -589,6 +626,7 @@ pub async fn create(
         started: Instant::now(),
         lock_on_end: Arc::clone(&lock_on_end),
         desktop: matches!(source, Source::Desktop(_)),
+        privacy,
     });
 
     let peer = PeerConnectionBuilder::new()
@@ -764,6 +802,13 @@ pub async fn create(
                         why = reason.unwrap_or(why);
                         break;
                     }
+                    note = notes_rx.recv() => {
+                        let Some(note) = note else { continue };
+                        let open = channel.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        if let Some(open) = open {
+                            let _ = open.send_text(&note).await;
+                        }
+                    }
                     _ = title_check.tick(), if matches!(source, Source::Window(_)) => {
                         let Source::Window(hwnd) = source else { continue };
                         let title = tokio::task::spawn_blocking(move || window_title(hwnd)).await.unwrap_or_default();
@@ -868,6 +913,12 @@ pub async fn create(
             );
         }
         ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|a| !a.done.same_channel(&mine));
+        // Privacy mode ends with the session: the screens are shown and the
+        // keyboard and mouse freed before anything else.
+        if let Some(privacy) = &session_privacy {
+            privacy.end();
+        }
+        drop(notes_tx);
         // "Lock when I disconnect": however the session ended (a lost
         // connection included), once the device has nothing else open here.
         if owner.control && lock_on_end.load(std::sync::atomic::Ordering::Relaxed) {

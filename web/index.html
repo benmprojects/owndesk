@@ -120,6 +120,7 @@
     background:var(--subtle); border-radius:999px; margin-right:6px; flex:none; }
   .tb { background:transparent; border-color:transparent; color:var(--dim); padding:7px 10px; gap:6px; flex:none; white-space:nowrap; }
   .tb:hover { background:var(--hover); color:var(--text); }
+  .tb.on { background:var(--accent-soft); color:var(--accent-text); }
   .tb.danger:hover { background:var(--bad-soft); color:var(--bad); }
   #bar select { font:inherit; font-size:13.5px; color:inherit; background:var(--surface); border:1px solid var(--line-strong);
     border-radius:9px; padding:6px 8px; max-width:24vw; min-width:0; cursor:pointer; margin-right:4px; }
@@ -232,6 +233,48 @@
   .linkcard { width:min(580px, 100%); max-height:88vh; overflow:auto; display:flex; flex-direction:column; gap:12px;
     background:var(--surface); border:1px solid var(--line); border-radius:18px; padding:18px 20px; box-shadow:var(--shadow-pop); color:var(--text); }
   .linkcard h2 { margin:0; font-size:18px; font-weight:600; flex:1; }
+  /* The file manager: the PC's folders, in a dialog over the picture. */
+  #fmbox { position:fixed; inset:0; z-index:30; display:flex; align-items:center; justify-content:center;
+    background:var(--scrim); padding:12px; animation:fade .15s ease-out; }
+  #fmbox[hidden] { display:none; }
+  .fmcard { width:min(860px, 100%); height:min(680px, 92vh); display:flex; flex-direction:column; gap:10px;
+    background:var(--surface); border:1px solid var(--line); border-radius:18px; padding:16px 18px; box-shadow:var(--shadow-pop); color:var(--text); }
+  .fmcard h2 { margin:0; font-size:18px; font-weight:600; flex:1; }
+  #fmpath { display:flex; flex-wrap:wrap; align-items:center; gap:2px; font-size:13.5px; min-height:30px; }
+  #fmpath button { padding:4px 8px; background:transparent; border-color:transparent; color:var(--dim); }
+  #fmpath button:hover { background:var(--hover); color:var(--text); }
+  #fmpath button:last-child { color:var(--text); font-weight:600; }
+  #fmpath i { color:var(--faint); font-style:normal; }
+  .fmbar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .fmbar .grow { flex:1; }
+  .fmbar button { padding:7px 11px; font-size:13.5px; gap:6px; }
+  .fmbar button[disabled] { opacity:.45; pointer-events:none; }
+  #fmlist { flex:1; min-height:0; overflow:auto; border:1px solid var(--line); border-radius:12px; background:var(--bg); }
+  .fmrow { display:grid; grid-template-columns:22px 22px minmax(0,1fr) 84px 132px; gap:8px; align-items:center;
+    padding:7px 12px; border-bottom:1px solid var(--line); font-size:13.5px; cursor:default; user-select:none; }
+  .fmrow:last-child { border-bottom:none; }
+  .fmrow:hover { background:var(--hover); }
+  .fmrow.sel { background:var(--accent-soft); }
+  .fmrow.dim .fmname { color:var(--dim); }
+  .fmrow .i { width:18px; height:18px; color:var(--dim); }
+  .fmrow.dir .i { color:var(--accent-text); }
+  .fmname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .fmrow.dir .fmname, .fmrow.place .fmname { cursor:pointer; font-weight:500; }
+  .fmsize, .fmwhen { color:var(--dim); font-size:12.5px; text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .fmrow.place { grid-template-columns:22px minmax(0,1fr); padding:10px 12px; cursor:pointer; }
+  #fmempty { padding:26px 14px; text-align:center; color:var(--dim); font-size:13.5px; }
+  #fmstatus { display:flex; gap:10px; align-items:center; min-height:30px; font-size:13px; color:var(--dim); }
+  #fmtext { flex:1; overflow-wrap:anywhere; }
+  #fmstatus .meter { flex:none; width:140px; height:5px; background:var(--subtle); border-radius:3px; overflow:hidden; }
+  #fmstatus .meter i { display:block; height:100%; width:0; background:var(--accent); border-radius:3px; transition:width .2s; }
+  #fmstatus .meter[hidden], #fmstop[hidden], #fmshow[hidden] { display:none; }
+  #fmstatus button { padding:5px 10px; font-size:13px; }
+  @media (max-width:640px) {
+    #fmbox { padding:0; }
+    .fmcard { width:100%; height:100%; max-height:none; border-radius:0; border:none; padding:12px; }
+    .fmrow { grid-template-columns:22px 22px minmax(0,1fr) 70px; }
+    .fmwhen { display:none; }
+  }
   .verdict { font-size:15px; font-weight:500; padding:12px 14px; border-radius:12px; background:var(--subtle); }
   .verdict.l0 { background:var(--good-soft); color:var(--good); }
   .verdict.l1 { background:var(--warn-soft); color:var(--warn); }
@@ -300,6 +343,9 @@
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.2 8.2 0 0 1 9.5 4a8.2 8.2 0 1 0 10.5 10.5z"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3L5 13.5h6l-1 7.5 8-10.5h-6z"/></symbol>
   <symbol id="i-dots" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9.500A1.5 1.5 0 0 1 5.5 19V5A1.5 1.5 0 0 1 7 3.500z"/><path d="M14 3.5v4h4"/></symbol>
+  <symbol id="i-drive" viewBox="0 0 24 24"><rect x="3" y="13" width="18" height="6" rx="1.5"/><path d="M5.500 13l2-7.500h9l2 7.500M17 16h.01"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></symbol>
   <symbol id="i-keys" viewBox="0 0 24 24"><rect x="3" y="7" width="8" height="8" rx="2"/><rect x="13" y="7" width="8" height="8" rx="2"/><path d="M7 19h10"/></symbol>
 </svg>
@@ -348,6 +394,7 @@
     <button id="fit" class="tb" title="Zoom back out to fit the screen" hidden><svg class="i"><use href="#i-zoom"/></svg><span class="lbl">Fit</span></button>
     <button id="touchmode" class="tb" hidden></button>
     <button id="sendfiles" class="tb" title="Send files to the PC's Downloads folder (or drop them on the picture)" hidden><svg class="i"><use href="#i-upload"/></svg><span class="lbl">Send files</span></button>
+    <button id="filesbtn" class="tb" title="Look through the PC's folders, and copy files and folders both ways" hidden><svg class="i"><use href="#i-folder"/></svg><span class="lbl">Files</span></button>
     <button id="linkbtn" class="tb" title="Check the link (Ctrl+Alt+L)"><svg class="i"><use href="#i-pulse"/></svg><span class="lbl">Link</span></button>
     <button id="soundbar" class="tb soundbtn" title="Sound from the PC"></button>
     <button id="keysbtn" class="tb" title="Send a key combination (Ctrl+Alt+Del, Alt+Tab…), or lock the PC"><svg class="i"><use href="#i-keys"/></svg><span class="lbl">Keys</span></button>
@@ -398,6 +445,30 @@
     <button id="dkbd"><svg class="i"><use href="#i-keyboard"/></svg><span>Keyboard</span></button>
     <button id="dright"><svg class="i"><use href="#i-mouse"/></svg><span>Right-click</span></button>
     <button id="dmore"><svg class="i"><use href="#i-dots"/></svg><span>More</span></button>
+  </div>
+</div>
+
+<div id="fmbox" hidden>
+  <div class="fmcard">
+    <div class="tabs"><h2>Files on the PC</h2><button id="fmclose" class="ghost icon" title="Close" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div id="fmpath"></div>
+    <div class="fmbar">
+      <button id="fmup" title="Up one folder"><svg class="i"><use href="#i-back"/></svg>Up</button>
+      <button id="fmrefresh" title="Read this folder again"><svg class="i"><use href="#i-refresh"/></svg>Refresh</button>
+      <span class="grow"></span>
+      <button id="fmsend" title="Send files from this device into this folder"><svg class="i"><use href="#i-upload"/></svg>Send files</button>
+      <button id="fmsendfolder" title="Send a folder from this device into this folder"><svg class="i"><use href="#i-upload"/></svg>Send folder</button>
+      <button id="fmnew" title="Make a folder here"><svg class="i"><use href="#i-folder"/></svg>New folder</button>
+    </div>
+    <div id="fmlist"></div>
+    <div class="fmbar">
+      <span id="fmcount" class="hint"></span>
+      <span class="grow"></span>
+      <button id="fmfetch" class="primary" title="Copy what is ticked to this device">Fetch</button>
+      <button id="fmrename" title="Rename what is ticked">Rename</button>
+      <button id="fmdelete" title="Move what is ticked to the PC's Recycle Bin"><svg class="i"><use href="#i-trash"/></svg>Delete</button>
+    </div>
+    <div id="fmstatus"><div id="fmtext"></div><div class="meter" hidden><i></i></div><button id="fmshow" hidden>Show</button><button id="fmstop" hidden>Stop</button></div>
   </div>
 </div>
 
@@ -767,7 +838,7 @@ async function connect(w) {
     pc.addTransceiver('video', { direction: 'recvonly' });
     pc.addTransceiver('audio', { direction: 'recvonly' });
     channel = pc.createDataChannel('input', { ordered: true });
-    channel.onopen = () => { if (pc === me) { sendFit(); send({ t: 'state' }); if (soundOn) send({ t: 'sound', on: true }); if (lockEnd && w.kind === 'screen') send({ t: 'lockend', on: true }); } };
+    channel.onopen = () => { if (pc === me) { sendFit(); send({ t: 'state' }); if (soundOn) send({ t: 'sound', on: true }); if (lockEnd && w.kind === 'screen') send({ t: 'lockend', on: true }); if (privacyWanted() && w.kind === 'screen') send({ t: 'privacy', on: true }); } };
     // The host says when and why it ends the session.
     channel.onmessage = e => {
       if (pc !== me) return;
@@ -777,6 +848,7 @@ async function connect(w) {
         else if (m.t === 'sound' && !m.on && m.why) showXfer(m.why, [], null, 6000);
         else if (m.t === 'info') hostInfo = m;
         else if (m.t === 'phone') showPhone(m);
+        else if (m.t === 'privacy') showPrivacy(m);
         else if (m.t === 'notice' && typeof m.s === 'string') showXfer(m.s, [], null, 8000);
         else if (m.t === 'title' && appEntry && typeof m.s === 'string')
           native.invoke('set_app_title', { hostId: nativeHost, title: m.s }).catch(() => {});
@@ -897,6 +969,8 @@ function teardown(switching = false) {
   stopTransfers();
   releaseAll();
   closeKeys();
+  fmClose();
+  showPrivacy({ on: false });
   if (switching && lockEnd) send({ t: 'lockend', on: false });
   stopCoast();
   setRight(false);
@@ -1397,6 +1471,24 @@ function setLockEnd(on) {
 $('lockendbtn').classList.toggle('on', lockEnd);
 $('lockendbtn').onclick = () => { setLockEnd(!lockEnd); view.focus(); };
 
+// Privacy mode: the PC covers its own screens in black and blocks its own
+// keyboard and mouse while this device controls a whole screen. Remembered
+// for each PC on this device and asked for again at each connection. The PC
+// says when it is on ({t:"privacy"}), and when someone there has ended it.
+const PRIVACY_KEY = 'owndesk.privacy.' + (nativeHost || location.host);
+let privacyOn = false;
+const privacyWanted = () => { try { return localStorage.getItem(PRIVACY_KEY) === 'on'; } catch { return false; } };
+function setPrivacy(on) {
+  try { localStorage.setItem(PRIVACY_KEY, on ? 'on' : 'off'); } catch {}
+  send({ t: 'privacy', on });
+  if (on) showXfer('This PC\u2019s screens go black and its keyboard and mouse are blocked while you control it. Anyone at the PC can end that with Ctrl+Alt+Del.', [], null, 8000);
+}
+function showPrivacy(m) {
+  privacyOn = !!m.on;
+  $('keysbtn').classList.toggle('on', privacyOn);
+  if (typeof m.why === 'string' && m.why) showXfer(m.why, [], null, 10000);
+}
+
 const keysMenu = $('keysmenu');
 function closeKeys() { keysMenu.hidden = true; }
 function openKeys() {
@@ -1414,6 +1506,12 @@ function openKeys() {
     const label = document.createElement('label');
     label.append(box, 'Lock the PC when I disconnect');
     keysMenu.append(label);
+    const hide = Object.assign(document.createElement('input'), { type: 'checkbox', checked: privacyOn });
+    hide.onchange = () => { setPrivacy(hide.checked); closeKeys(); view.focus(); };
+    const hideLabel = document.createElement('label');
+    hideLabel.title = 'Covers the PC\u2019s own screens in black and blocks its keyboard and mouse while you control it. Anyone at the PC can end it with Ctrl+Alt+Del.';
+    hideLabel.append(hide, 'Privacy mode (blank the PC\u2019s screens)');
+    keysMenu.append(hideLabel);
   }
   keysMenu.hidden = false;
 }
@@ -1775,6 +1873,10 @@ function renderMore() {
   if (!phoneState) {
     line('Keys:', ...combosHere().map(c => button(c.hint ? `${c.name} (${c.hint.toLowerCase()})` : c.name, () => { closeSheet(); sendCombo(c); })));
   }
+  if (current?.kind === 'screen' && !phoneState) {
+    line('Privacy mode:', button('Off', () => { setPrivacy(false); renderMore(); }, !privacyOn),
+                          button('Blank the PC\u2019s screens', () => { setPrivacy(true); closeSheet(); }, privacyOn));
+  }
   if (current?.kind === 'screen') {
     line('When I disconnect:', button('Leave it as it is', () => { setLockEnd(false); renderMore(); }, !lockEnd),
                                button(phoneState ? 'Lock the phone' : 'Lock the PC', () => { setLockEnd(true); renderMore(); }, lockEnd));
@@ -1782,6 +1884,7 @@ function renderMore() {
   line('', button('Check the link', () => { closeSheet(); linkCheck(); }));
   line('Sound:', button('Off', () => { setSound(false); renderMore(); }, !soundOn),
                  button('On', () => { setSound(true); renderMore(); }, soundOn));
+  if (perms?.browse && !phoneState) line('', button('Files on the PC', () => { closeSheet(); fmShow(); }));
   if (perms?.control && (perms.clipboard || perms.files)) {
     const tools = [];
     if (perms.clipboard) tools.push(button('Paste to PC', () => { closeSheet(); pasteToPC(); }));
@@ -1835,6 +1938,7 @@ function hideXfer() { clearTimeout(xferTimer); xfer.hidden = true; }
 async function loadPerms() {
   try { perms = (await native.invoke('list_hosts')).find(h => h.id === nativeHost)?.perms || null; } catch { perms = null; }
   $('sendfiles').hidden = !(perms?.files && perms?.control);
+  $('filesbtn').hidden = !perms?.browse;
   return perms;
 }
 function startTransfers() {
@@ -1914,6 +2018,7 @@ if (nativeHost) {
     if (p.hostId !== nativeHost || p.dir !== busy || (p.window && myWindow && p.window !== myWindow)) return;
     if (p.finished || p.failed) return; // sendFiles and getFiles show the outcome
     const count = p.count > 1 ? ` (${p.index + 1} of ${p.count})` : '';
+    if (fmBusy) return fmSay(`${p.dir === 'up' ? 'Sending' : 'Fetching'} ${p.name}${count}: ${fmtSize(p.done)} of ${fmtSize(p.size)}`, p.size ? p.done / p.size : 1);
     showXfer(`${p.dir === 'up' ? 'Sending' : 'Getting'} ${p.name}${count}: ${fmtSize(p.done)} of ${fmtSize(p.size)}`, [], p.size ? p.done / p.size : 1);
   });
   listen?.('clip', ({ payload: p }) => {
@@ -1923,6 +2028,10 @@ if (nativeHost) {
   });
   // Windows: drop files on the picture to send them.
   if (desktopApp) window.__TAURI__?.webview?.getCurrentWebview?.().onDragDropEvent(({ payload: d }) => {
+    if (!fmBox.hidden) {
+      if (d.type === 'drop' && d.paths?.length) fmSend(false, d.paths);
+      return;
+    }
     const allowed = current && perms?.files && perms?.control;
     if (d.type === 'enter' || d.type === 'over') dropzone.hidden = !allowed;
     else if (d.type === 'leave') dropzone.hidden = true;
@@ -1933,6 +2042,181 @@ if (nativeHost) {
     }
   }).catch(() => {});
 }
+
+// ---- the file manager ---------------------------------------------------------
+// The PC's folders, for a device with the "browse files" permission. This
+// device's own files stay with the system's dialogs: what to send is picked
+// there (or dropped on the window), and what is fetched goes into a folder
+// chosen there (filemgr.rs). Only in the owndesk app.
+const fmBox = $('fmbox'), fmList = $('fmlist');
+const FM_KEY = 'owndesk.fm.' + (nativeHost || location.host);
+let fmPath = '', fmParent = '', fmEntries = [], fmBusy = false, fmShown = '';
+const fmPicked = new Set();
+// What went wrong, as a sentence.
+const fmWhy = err => { const t = plain(err).trim(); return !t ? '' : t[0].toUpperCase() + t.slice(1) + (/[.!?\u2026)]$/.test(t) ? '' : '.'); };
+const fmWhen = secs => secs ? new Date(secs * 1000).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : '';
+function fmSay(text, progress = null, show = '') {
+  $('fmtext').textContent = text || '';
+  const meter = $('fmstatus').querySelector('.meter');
+  meter.hidden = progress == null;
+  if (progress != null) meter.firstChild.style.width = `${Math.round(Math.min(1, progress) * 100)}%`;
+  $('fmstop').hidden = !fmBusy;
+  fmShown = show;
+  $('fmshow').hidden = !show || !desktopApp;
+}
+function fmButtons() {
+  const here = !!fmPath, write = here && !!perms?.control && !fmBusy, n = fmPicked.size;
+  $('fmup').disabled = !here || fmBusy;
+  $('fmrefresh').disabled = fmBusy;
+  $('fmsend').disabled = !write;
+  $('fmsendfolder').disabled = !write;
+  $('fmsendfolder').hidden = !desktopApp;
+  $('fmnew').disabled = !write;
+  $('fmfetch').disabled = !n || fmBusy;
+  $('fmrename').disabled = n !== 1 || !write;
+  $('fmdelete').disabled = !n || !write;
+  $('fmcount').textContent = !here ? '' : n ? `${n} ticked` : `${fmEntries.length} ${fmEntries.length === 1 ? 'item' : 'items'}`;
+}
+function fmCrumbs() {
+  const bar = $('fmpath');
+  bar.textContent = '';
+  const crumb = (label, path) => bar.append(Object.assign(document.createElement('button'), { textContent: label, onclick: () => fmGo(path) }));
+  crumb('This PC', '');
+  if (!fmPath) return;
+  const parts = fmPath.split('\\').filter(Boolean);
+  let at = '';
+  for (const [i, part] of parts.entries()) {
+    at = i === 0 ? part + '\\' : at.replace(/\\$/, '') + '\\' + part;
+    bar.append(Object.assign(document.createElement('i'), { textContent: '\u203A' }));
+    crumb(part, at);
+  }
+}
+function fmRender(places) {
+  fmList.textContent = '';
+  fmCrumbs();
+  if (places) {
+    for (const place of places) {
+      const row = document.createElement('div');
+      row.className = 'fmrow place';
+      row.innerHTML = ico(place.kind === 'drive' ? 'drive' : 'folder');
+      row.append(Object.assign(document.createElement('span'), { className: 'fmname', textContent: place.name }));
+      row.onclick = () => fmGo(place.path);
+      fmList.append(row);
+    }
+    return fmButtons();
+  }
+  if (!fmEntries.length) fmList.append(Object.assign(document.createElement('div'), { id: 'fmempty', textContent: 'This folder is empty.' }));
+  for (const entry of fmEntries) {
+    const row = document.createElement('label');
+    row.className = 'fmrow' + (entry.dir ? ' dir' : '') + (entry.hidden ? ' dim' : '') + (fmPicked.has(entry.name) ? ' sel' : '');
+    const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: fmPicked.has(entry.name) });
+    box.onchange = () => { if (box.checked) fmPicked.add(entry.name); else fmPicked.delete(entry.name); row.classList.toggle('sel', box.checked); fmButtons(); };
+    const icon = document.createElement('span'); icon.innerHTML = ico(entry.dir ? 'folder' : 'file');
+    const name = Object.assign(document.createElement('span'), { className: 'fmname', textContent: entry.name, title: entry.name });
+    // A folder opens when its name is pressed; ticking is the box's job.
+    if (entry.dir) name.onclick = e => { e.preventDefault(); fmGo(fmJoin(entry.name)); };
+    row.append(box, icon, name,
+      Object.assign(document.createElement('span'), { className: 'fmsize', textContent: entry.dir ? '' : fmtSize(entry.size) }),
+      Object.assign(document.createElement('span'), { className: 'fmwhen', textContent: fmWhen(entry.modified) }));
+    fmList.append(row);
+  }
+  fmButtons();
+}
+const fmJoin = name => fmPath.replace(/\\$/, '') + '\\' + name;
+async function fmGo(path) {
+  if (fmBusy) return;
+  fmSay(path ? 'Reading the folder\u2026' : '');
+  try {
+    const listed = await native.invoke('fs_list', { hostId: nativeHost, path });
+    fmPath = listed.path || '';
+    fmParent = listed.parent || '';
+    fmPicked.clear();
+    fmEntries = (listed.entries || []).sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+    try { localStorage.setItem(FM_KEY, fmPath); } catch {}
+    fmRender(listed.places || null);
+    fmSay(listed.more ? 'This folder holds more than is shown here.' : '');
+    fmList.scrollTop = 0;
+  } catch (err) {
+    fmSay(fmWhy(err));
+    // A folder remembered from last time may be gone: start from the top.
+    if (!fmList.childElementCount && path) fmGo('');
+  }
+}
+async function fmShow() {
+  if (!native || !current) return;
+  await loadPerms();
+  if (!perms?.browse) return showXfer('This device isn\u2019t allowed to browse this PC\u2019s files. Turn on Browse files for it on the PC: OwnDesk > This PC.', [], null, 9000);
+  fmBox.hidden = false;
+  let last = '';
+  try { last = localStorage.getItem(FM_KEY) || ''; } catch {}
+  fmGo(last);
+}
+function fmClose() {
+  if (fmBusy) native?.invoke('fs_cancel').catch(() => {});
+  fmBox.hidden = true;
+}
+// One copy at a time, here and in the small panel over the picture.
+async function fmCopy(direction, command, args, done) {
+  if (fmBusy || busy) return;
+  fmBusy = true; busy = direction;
+  fmButtons();
+  fmSay(direction === 'up' ? 'Choosing what to send\u2026' : 'Choosing where to save\u2026');
+  try {
+    const r = await native.invoke(command, { hostId: nativeHost, ...args });
+    fmBusy = false; busy = false;
+    if (r.cancelled) fmSay('');
+    else done(r);
+  } catch (err) {
+    fmBusy = false; busy = false;
+    fmSay(fmWhy(err));
+  }
+  if (direction === 'up' && !fmBox.hidden) { const keep = $('fmtext').textContent, show = fmShown; await fmGo(fmPath); fmSay(keep, null, show); }
+  fmButtons();
+}
+const fmCount = (files, folders) => [files ? `${files} ${files === 1 ? 'file' : 'files'}` : '', folders ? `${folders} ${folders === 1 ? 'folder' : 'folders'}` : ''].filter(Boolean).join(' and ') || 'nothing';
+const fmCarried = r => r.carriedOn ? ` ${r.carriedOn === 1 ? 'One carried on' : `${r.carriedOn} carried on`} from where an earlier copy stopped.` : '';
+function fmSend(folder, paths) {
+  if (!fmPath) return fmSay('Open a folder on the PC first.');
+  if (!perms?.control) return fmSay('This device may only view this PC, so it can\u2019t send files to it.');
+  fmCopy('up', 'fs_upload', { dest: fmPath, paths: paths || null, folder }, r => fmSay(`Sent ${fmCount(r.files, r.folders)} to ${r.dest}.${fmCarried(r)}`));
+}
+function fmFetch() {
+  const items = fmEntries.filter(e => fmPicked.has(e.name)).map(e => ({ path: fmJoin(e.name), name: e.name, dir: e.dir, size: e.size, modified: e.modified }));
+  if (!items.length) return;
+  fmCopy('down', 'fs_download', { items }, r => fmSay(`Fetched ${fmCount(r.files, r.folders)}${r.folder ? ` into ${r.folder}` : ''}.${fmCarried(r)}`, null, r.folder || ''));
+}
+async function fmChange(command, args, said) {
+  if (fmBusy) return;
+  try {
+    await native.invoke(command, { hostId: nativeHost, ...args });
+    await fmGo(fmPath);
+    fmSay(said);
+  } catch (err) { fmSay(fmWhy(err)); }
+}
+$('filesbtn').onclick = fmShow;
+$('fmclose').onclick = () => { fmClose(); view.focus(); };
+fmBox.addEventListener('click', e => { if (e.target === fmBox && !fmBusy) { fmClose(); view.focus(); } });
+$('fmup').onclick = () => fmGo(fmParent);
+$('fmrefresh').onclick = () => fmGo(fmPath);
+$('fmsend').onclick = () => fmSend(false);
+$('fmsendfolder').onclick = () => fmSend(true);
+$('fmfetch').onclick = fmFetch;
+$('fmstop').onclick = () => native.invoke('fs_cancel').catch(() => {});
+$('fmshow').onclick = () => fmShown && native.invoke('show_in_folder', { path: fmShown }).catch(() => {});
+$('fmnew').onclick = () => {
+  const name = prompt('Name for the new folder:', 'New folder');
+  if (name && name.trim()) fmChange('fs_mkdir', { path: fmJoin(name.trim()) }, `Made the folder ${name.trim()}.`);
+};
+$('fmrename').onclick = () => {
+  const [old] = fmPicked;
+  const name = prompt('New name:', old);
+  if (name && name.trim() && name.trim() !== old) fmChange('fs_rename', { path: fmJoin(old), name: name.trim() }, `Renamed ${old} to ${name.trim()}.`);
+};
+$('fmdelete').onclick = () => {
+  const names = [...fmPicked];
+  const what = names.length === 1 ? `"${names[0]}"` : `these ${names.length} items`;
+  if (confirm(`Move ${what} to the PC\u2019s Recycle Bin?`)) fmChange('fs_delete', { paths: names.map(fmJoin) }, `Moved ${what} to the PC\u2019s Recycle Bin.`);
+};
 
 // Controls drawn over the picture are OwnDesk's own. What happens on them
 // must not also reach the host as a click, a scroll or a key (a press on the

@@ -18,6 +18,7 @@
 <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 7.6-1.7"/></symbol>
 <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6z"/></symbol>
 <symbol id="i-pointer" viewBox="0 0 24 24"><path d="M6 3.5l12 7.2-5.4 1.3 3.2 6.4-2.6 1.3-3.2-6.4L6 17.5z"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
 <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
 <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.4 4 5.6 4 9s-1.4 6.6-4 9c-2.6-2.4-4-5.6-4-9s1.4-6.6 4-9z"/></symbol>
 </svg>
@@ -277,11 +278,11 @@ function showDevices(devices) {
     meta.textContent = ago(d.last_seen);
     info.append(name, meta);
     const toggles = document.createElement('div'); toggles.className = 'toggles';
-    const flip = (key, label, icon) => {
+    const flip = (key, label, icon, what) => {
       const b = document.createElement('button');
       b.innerHTML = `${ico(icon)}${label}`;
       b.className = d.perms[key] ? 'on' : '';
-      b.title = d.perms[key] ? `On. Click to turn ${label.toLowerCase()} off.` : `Off. Click to turn ${label.toLowerCase()} on.`;
+      b.title = (d.perms[key] ? `On. Click to turn ${label.toLowerCase()} off.` : `Off. Click to turn ${label.toLowerCase()} on.`) + (what ? ` ${what}` : '');
       b.onclick = () => change({ do: 'set', device: d.id, [key]: !d.perms[key] });
       return b;
     };
@@ -289,7 +290,8 @@ function showDevices(devices) {
     remove.className = 'ghost icon'; remove.title = 'Remove this device'; remove.setAttribute('aria-label', 'Remove this device');
     remove.innerHTML = ico('trash');
     remove.onclick = () => { if (confirm(`Remove ${d.name}? It will need a new pairing code to connect again.`)) change({ do: 'revoke', device: d.id }); };
-    toggles.append(flip('control', 'Control', 'pointer'), flip('unattended', 'Unattended', 'unlock'), remove);
+    const browse = flip('browse', 'Browse files', 'folder', 'With it, the device can look through this PC’s folders and copy, make, rename and delete files anywhere you can.');
+    toggles.append(flip('control', 'Control', 'pointer'), flip('unattended', 'Unattended', 'unlock'), browse, remove);
     row.append(info, toggles);
     box.append(row);
   }

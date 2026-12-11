@@ -291,7 +291,8 @@ path if yours is elsewhere.
 - An app window's own title bar is part of the picture, so it shows twice.
 - Store (UWP) apps belong to a Windows helper process, so "just this app's
   sound" may not capture them.
-- Folders can't be copied yet, only files.
+- Folders are copied with the file manager; drag and drop and copy and paste
+  still take files only.
 
 ## Licence
 

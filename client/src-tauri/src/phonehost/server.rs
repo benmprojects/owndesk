@@ -337,6 +337,7 @@ pub async fn phone_host_pair(options: PairOptions) -> Result<Value, String> {
         unattended: options.unattended,
         clipboard: options.clipboard,
         files: options.files,
+        browse: false, // the file manager is for a PC
     };
     let minutes = options.minutes.clamp(1, 60);
     let code = store::new_pairing(perms, minutes).map_err(err)?;

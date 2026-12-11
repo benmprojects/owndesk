@@ -23,26 +23,26 @@ use tauri::{AppHandle, Emitter};
 use crate::{fail, net, session, set_session, sign_in_to, store};
 
 /// The size of each piece of a file sent or fetched (the host's limit).
-const CHUNK: usize = 4 << 20;
+pub(crate) const CHUNK: usize = 4 << 20;
 
 /// What the host said: status and body.
-struct Answer {
-    status: u16,
-    body: Vec<u8>,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Answer {
-    fn json(&self) -> Result<Value, String> {
+    pub(crate) fn json(&self) -> Result<Value, String> {
         serde_json::from_slice(&self.body).map_err(|e| fail(0, format!("the PC sent an unexpected reply: {e}")))
     }
 
-    fn ok(self) -> Result<Answer, String> {
+    pub(crate) fn ok(self) -> Result<Answer, String> {
         if self.status == 200 { Ok(self) } else { Err(fail(self.status, String::from_utf8_lossy(&self.body).trim())) }
     }
 }
 
 /// One call to the host, signed in (again, once, if the session lapsed).
-async fn call(host_id: &str, method: &str, path: &str, body: Vec<u8>, kind: Option<&str>, limit: Duration) -> Result<Answer, String> {
+pub(crate) async fn call(host_id: &str, method: &str, path: &str, body: Vec<u8>, kind: Option<&str>, limit: Duration) -> Result<Answer, String> {
     let host = store::find_host(host_id).map_err(crate::err0)?;
     for attempt in 0..2 {
         if session(&host.id).is_none() {
@@ -61,7 +61,7 @@ async fn call(host_id: &str, method: &str, path: &str, body: Vec<u8>, kind: Opti
     Err(fail(401, "the PC would not accept this device"))
 }
 
-async fn call_json(host_id: &str, method: &str, path: &str, body: Value) -> Result<Value, String> {
+pub(crate) async fn call_json(host_id: &str, method: &str, path: &str, body: Value) -> Result<Value, String> {
     let body = serde_json::to_vec(&body).unwrap_or_default();
     call(host_id, method, path, body, Some("application/json"), Duration::from_secs(30)).await?.ok()?.json()
 }
@@ -320,7 +320,7 @@ fn read_local_text(_app: &AppHandle) -> Result<String, String> {
 /// Every window hears these, so each names the window that asked (`window`)
 /// and the others ignore it.
 #[allow(clippy::too_many_arguments)]
-fn progress(app: &AppHandle, window: &str, host_id: &str, direction: &str, name: &str, done: u64, size: u64, index: usize, count: usize) {
+pub(crate) fn progress(app: &AppHandle, window: &str, host_id: &str, direction: &str, name: &str, done: u64, size: u64, index: usize, count: usize) {
     let _ = app.emit(
         "transfer",
         json!({ "hostId": host_id, "window": window, "dir": direction, "name": name, "done": done, "size": size, "index": index, "count": count }),
@@ -341,7 +341,7 @@ pub fn dropped(window: &str, paths: &[std::path::PathBuf]) {
 }
 
 /// Takes `path` off the list if it was dropped on `window` lately.
-fn was_dropped(window: &str, path: &std::path::Path) -> bool {
+pub(crate) fn was_dropped(window: &str, path: &std::path::Path) -> bool {
     let mut dropped = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
     dropped.retain(|(_, _, at)| at.elapsed() < DROP_KEPT);
     match dropped.iter().position(|(on, what, _)| on == window && what == path) {
@@ -471,7 +471,7 @@ pub struct Offered {
 /// A name that is safe to save under: no folders, no characters a file name
 /// can't hold, and short enough to save even with the few characters this app
 /// adds to it while the file arrives (a name can be 255 long at most).
-fn safe_name(given: &str) -> String {
+pub(crate) fn safe_name(given: &str) -> String {
     const LONGEST: usize = 150;
     let base = given.rsplit(['/', '\\']).next().unwrap_or("");
     let name: String = base.chars().map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
@@ -592,7 +592,7 @@ pub async fn get_files(app: AppHandle, window: tauri::WebviewWindow, host_id: St
 
 /// `folder\name`, or `folder\name (2).ext` and so on if that is taken.
 #[cfg(desktop)]
-fn unused_path(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
+pub(crate) fn unused_path(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
     let first = folder.join(name);
     if !first.exists() {
         return first;

@@ -68,6 +68,37 @@ Needs the PC to allow this device the clipboard or files permission
   in the viewer. Windows saves them in Downloads; a phone asks where.
 - Nothing moves while the PC is locked or at the sign-in screen.
 
+## Files on the PC (the file manager)
+
+**Files** on the streaming toolbar (**More → Files on the PC** on a phone)
+opens the PC's folders: its drives, and the signed-in person's Desktop,
+Documents and Downloads. From there you can send files and folders into the
+folder you are looking at, fetch what you tick, and make, rename and delete
+folders and files.
+
+- **It needs its own permission.** *Browse files* is off for every device
+  until you turn it on for that device on the PC (**This PC**, in the list of
+  paired devices, or `owndesk set <device> browse=on`). A device with it can
+  read and change anything the signed-in person can, so give it to your own
+  devices only. Sending, making, renaming and deleting also need Control. It
+  only works while the device has a session open, and not while the PC is at
+  its lock or sign-in screen.
+- **This device's own files stay with the system's dialogs.** What you send
+  is picked in the system's file or folder dialog, or dropped on the window;
+  what you fetch goes into a folder you choose there. The page itself can't
+  look through this device's files.
+- **An interrupted copy carries on.** While it arrives, a file sits beside
+  where it is going as `.name.tag.owndesk-part`, and takes its real name only
+  when it is whole. Copy the same file to the same place again and it starts
+  from where it stopped. A file already there is never written over: the new
+  one gets a name of its own, like `report (2).pdf`.
+- **Delete goes to the PC's Recycle Bin**, so it can be undone there. On a
+  drive with no Recycle Bin (a network or USB drive) it is refused.
+- Paths are on lettered drives only: a network share is reached through its
+  drive letter. On a phone, files can be sent and fetched but not folders.
+- What is sent, fetched, made, renamed and deleted is written to the PC's
+  audit log.
+
 ## Sound and screens
 
 - **Sound** is off until you turn it on: **Sound off/on** on the main window's
@@ -101,6 +132,32 @@ Needs the PC to allow this device the clipboard or files permission
   Control permission. The same setting is on each PC's and phone's card on
   the main window (the lock button, and a **Locks on exit** label when it is
   on), so it can be seen and set before connecting.
+
+## Privacy mode
+
+**Privacy mode** (in the Keys menu; **More → Privacy mode** on a phone)
+covers the PC's own screens in black and blocks its own keyboard and mouse
+while you control a whole screen, so nobody nearby sees or disturbs what you
+are doing. You still get the real picture: the cover is a window Windows
+leaves out of screen capture. It is remembered for each PC on this device,
+needs the Control permission, and ends with the session.
+
+- **Anyone at the PC can end it.** Ctrl+Alt+Del always gets through a
+  blocked keyboard, and it turns privacy mode off: the screens come back,
+  the keyboard and mouse work again, and you are told. The cover says so,
+  and the session bar stays visible above it. The PC locking by itself ends
+  it too. Your own Ctrl+Alt+Del and lock from the Keys menu don't, and nor
+  does an administrator prompt.
+- **What it doesn't hide:** the mouse pointer, and what Windows draws above
+  every ordinary window (the Start menu, notifications, the Alt+Tab
+  switcher). A menu or tooltip can show for a moment before the cover is
+  back over it. The sign-in, Ctrl+Alt+Del and administrator-prompt screens
+  are not covered.
+- **Switching screens** ends one session and starts another, so the PC's
+  screens show for a moment in between.
+- The PC's own keyboard and mouse are stopped by a filter that lets through
+  only input sent by software, which is what a viewer's input is. Another
+  remote-control program running on the PC can therefore still type.
 
 ## Link check
 
@@ -403,4 +460,5 @@ for a week, so the first build after a quiet spell is a slow one.)
 - Going through a rendezvous server from a browser (the app only).
 - Discovering hosts on the tailnet and LAN (pairing still needs the QR code).
 - App windows on Android (it keeps one viewer and switches between windows).
-- Copying folders (files only, for now).
+- Copying folders by drag and drop or copy and paste (the file manager
+  copies them).

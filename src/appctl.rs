@@ -108,6 +108,7 @@ fn handle(request: &Value) -> Result<Value> {
                 clipboard: flag("clipboard", true),
                 files: flag("files", true),
                 unattended: flag("unattended", false),
+                browse: flag("browse", false),
             };
             let minutes = request["minutes"].as_u64().unwrap_or(10).clamp(1, 60);
             let code = store::new_pairing(perms, minutes)?;
@@ -132,6 +133,7 @@ fn handle(request: &Value) -> Result<Value> {
                     clipboard: flag("clipboard", device.perms.clipboard),
                     files: flag("files", device.perms.files),
                     unattended: flag("unattended", device.perms.unattended),
+                    browse: flag("browse", device.perms.browse),
                 };
                 Ok(format!("\"{}\" ({}) now allowed: {}", device.name, device.id, device.perms.describe()))
             })?;

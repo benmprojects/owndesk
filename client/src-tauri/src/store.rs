@@ -150,6 +150,11 @@ pub struct Perms {
     pub clipboard: bool,
     pub files: bool,
     pub unattended: bool,
+    /// The file manager: look through the PC's folders and change what is in
+    /// them. A PC from before this existed doesn't mention it, which reads
+    /// as off.
+    #[serde(default)]
+    pub browse: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
