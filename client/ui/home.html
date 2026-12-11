@@ -65,8 +65,12 @@
       <h2>Add a PC</h2>
       <button id="cancel" class="ghost icon" title="Close" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button>
     </div>
+    <div id="near">
+      <div class="nearhead"><b>On this network</b><span id="nearstate"></span><button id="nearagain" class="ghost">Search again</button></div>
+      <div id="nearlist" class="ways"></div>
+    </div>
     <ol class="steps">
-      <li><span><b>On the PC</b>, run <code>owndesk pair</code>. Use an administrator terminal to pair with the OwnDesk service. It shows a QR code.</span></li>
+      <li><span id="step1"><b>On the PC</b>, run <code>owndesk pair</code>. Use an administrator terminal to pair with the OwnDesk service. It shows a QR code.</span></li>
       <li><span><b>On this device</b>, scan that code or paste its link below.</span></li>
     </ol>
     <label for="devname">This device's name (the PC shows it when you connect)</label>
@@ -311,8 +315,48 @@ async function pair() {
 $('pairbtn').onclick = pair;
 $('link').addEventListener('keydown', e => { if (e.key === 'Enter') pair(); });
 
+// ── PCs and phones found on this network ───────────────────────────────────
+// A search only shows what is there to pair with: pairing still takes the
+// code from the PC or phone itself.
+const STEP1 = $('step1').innerHTML;
+function pickNear(h) {
+  for (const b of $('nearlist').children) b.classList.toggle('picked', b.dataset.address === h.address);
+  const step = $('step1');
+  step.textContent = '';
+  step.append(Object.assign(document.createElement('b'), { textContent: `On ${h.name}` }),
+    `, open OwnDesk and choose ${h.os === 'android' ? 'This phone' : 'This PC'}, then Pair a device. It shows a QR code.`);
+}
+async function searchNear() {
+  $('nearstate').textContent = 'Searching…';
+  $('nearagain').disabled = true;
+  const found = await invoke('discover').catch(() => []);
+  $('nearagain').disabled = false;
+  showNear(found);
+}
+function showNear(found) {
+  const list = $('nearlist');
+  list.textContent = '';
+  $('step1').innerHTML = STEP1;
+  const fresh = found.filter(h => !h.saved && !h.own);
+  $('nearstate').textContent = !found.length ? 'Nothing answered. A PC or phone shows here when OwnDesk is on there and it is on the same network.'
+    : fresh.length ? 'Pick one to see how to pair with it.' : 'Everything found is already added.';
+  for (const h of found) {
+    const b = document.createElement('button');
+    b.className = 'way';
+    b.dataset.address = h.address;
+    const note = h.saved ? (h.saved === h.name ? 'Already added' : `Already added as ${h.saved}`) : h.own ? 'This device'
+      : `${h.address} · ${h.os === 'android' ? 'Android phone' : 'Windows PC'}`;
+    b.innerHTML = `<span class="wi">${ico(h.os === 'android' ? 'phone' : 'monitor')}</span><span></span>`;
+    b.lastElementChild.append(h.name, Object.assign(document.createElement('small'), { textContent: note }));
+    if (h.saved || h.own) b.disabled = true; else b.onclick = () => pickNear(h);
+    list.append(b);
+  }
+}
+$('nearagain').onclick = searchNear;
+
 function closeAdd() {
   stopCamera();
+  $('step1').innerHTML = STEP1;
   add.hidden = true;
   $('addbtn').hidden = false;
   const empty = hostsEl.querySelector('.empty');
@@ -324,6 +368,7 @@ $('addbtn').onclick = async () => {
   const empty = hostsEl.querySelector('.empty');
   if (empty) empty.hidden = true;
   $('devname').value = await invoke('device_name');
+  searchNear();
   add.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   if (!phone) $('link').focus();
 };

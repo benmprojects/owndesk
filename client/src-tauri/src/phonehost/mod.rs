@@ -1,7 +1,8 @@
 //! The phone as a host: other paired devices can see and control it.
 //!
 //! Pairing, sign-in, the host certificate and the audit log are the PC host's
-//! own code (`src/store.rs`, `auth.rs`, `tls.rs`, `audit.rs` at the top of the
+//! own code (`src/store.rs`, `auth.rs`, `tls.rs`, `audit.rs`, and `discovery.rs`
+//! for being found on the local network, at the top of the
 //! repository), shared here by path. This module gives them what the PC gives
 //! them through its crate root: the data folder and host name
 //! (`store::set_platform`), the consent prompt, and the session list.
@@ -17,6 +18,8 @@
 pub mod audit;
 #[path = "../../../../src/auth.rs"]
 pub mod auth;
+#[path = "../../../../src/discovery.rs"]
+pub mod discovery;
 #[path = "../../../../src/rendezvous.rs"]
 pub mod rendezvous;
 #[path = "../../../../src/store.rs"]

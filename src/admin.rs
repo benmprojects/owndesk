@@ -6,6 +6,7 @@
 //! owndesk revoke <device>
 //! owndesk set <device> control=on|off unattended=on|off clipboard=on|off files=on|off browse=on|off
 //! owndesk rendezvous [set <address> <key> | off]
+//! owndesk discovery [on | off]
 //! ```
 //!
 //! In an administrator terminal these manage the service (machine-wide data);
@@ -14,7 +15,7 @@
 use anyhow::{Result, bail};
 
 use crate::audit::{self, Event};
-use crate::{rendezvous, store, tls};
+use crate::{discovery, rendezvous, store, tls};
 
 fn scope() -> &'static str {
     if store::machine_wide() {
@@ -84,6 +85,7 @@ pub fn run(args: &[String]) -> Result<()> {
         "revoke" => revoke(rest),
         "set" => set(rest),
         "rendezvous" => rendezvous_command(rest),
+        "discovery" => discovery_command(rest),
         _ => bail!("unknown command {command}"),
     }
 }
@@ -192,6 +194,35 @@ fn set(args: &[String]) -> Result<()> {
 }
 
 /// `owndesk rendezvous`: shows, sets or removes the rendezvous server.
+fn discovery_command(args: &[String]) -> Result<()> {
+    match args.first().map(String::as_str) {
+        None | Some("status") => {
+            if discovery::visible() {
+                println!("Devices searching this network find {}.", scope());
+                println!("They see its name and that it runs OwnDesk; pairing still needs a code from this PC.");
+                println!("To stop answering them: owndesk discovery off");
+            } else {
+                println!("Devices searching this network do not find {}.", scope());
+                println!("Paired devices still connect at the addresses they know.");
+                println!("To let devices find it: owndesk discovery on");
+            }
+            Ok(())
+        }
+        Some(word @ ("on" | "off")) => {
+            let on = word == "on";
+            discovery::set_visible(on)?;
+            audit::record(Event::Changed, if on { "this PC now answers devices searching the network" } else { "this PC no longer answers devices searching the network" });
+            if on {
+                println!("{} now answers devices searching this network.", capital(scope()));
+            } else {
+                println!("{} no longer answers devices searching this network.", capital(scope()));
+            }
+            Ok(())
+        }
+        Some(other) => bail!("unknown option {other} (expected on or off)"),
+    }
+}
+
 fn rendezvous_command(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         None | Some("status") => {

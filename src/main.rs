@@ -11,6 +11,7 @@ mod capture;
 mod clipwin;
 mod consent;
 mod desktop;
+mod discovery;
 mod encoder;
 mod files;
 mod folder;
@@ -946,7 +947,7 @@ fn main() -> anyhow::Result<()> {
             // Launched by the Service Control Manager.
             return service::run();
         }
-        Some("pair" | "devices" | "revoke" | "set" | "rendezvous") => return admin::run(&args),
+        Some("pair" | "devices" | "revoke" | "set" | "rendezvous" | "discovery") => return admin::run(&args),
         // Run by the OwnDesk app, with administrator approval ("This PC").
         Some("app-do") => return appctl::run(&args),
         // For testing: `owndesk audio-test [pid]` captures 3 seconds of the
@@ -996,10 +997,12 @@ owndesk set <device> unattended=on|off control=on|off clipboard=on|off files=on|
 owndesk rendezvous       show whether this PC can be reached away from home
 owndesk rendezvous set <address> <key>   use your rendezvous server
 owndesk rendezvous off   stop using it
+owndesk discovery        show whether devices searching this network find this PC
+owndesk discovery on|off let them find it (the default), or not
 owndesk install-service  install the service (administrator)
 owndesk uninstall-service
 
-In an administrator terminal, pair/devices/revoke/set/rendezvous manage the service;
+In an administrator terminal, pair/devices/revoke/set/rendezvous/discovery manage the service;
 otherwise they manage OwnDesk running as you.";
 
 async fn serve(args: Vec<String>) -> anyhow::Result<()> {
@@ -1065,6 +1068,8 @@ async fn serve(args: Vec<String>) -> anyhow::Result<()> {
         // Under the service: keep the status the app's "This PC" page shows.
         tokio::spawn(appctl::publish_status(identity.fingerprint_hex(), port));
     }
+    // Devices searching the local network for hosts get an answer.
+    tokio::spawn(discovery::serve(port));
 
     let app = Router::new()
         .route("/", get(index))

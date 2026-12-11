@@ -24,6 +24,7 @@
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
   <symbol id="i-volume" viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></symbol>
   <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3L5 13.5h6l-1 7.5 8-10.5h-6z"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 9.5a14 14 0 0 1 19 0M5.5 12.8a9.5 9.5 0 0 1 13 0M8.6 16a5 5 0 0 1 6.8 0"/><circle cx="12" cy="19.2" r=".9"/></symbol>
   <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.4 4 5.6 4 9s-1.4 6.6-4 9c-2.6-2.4-4-5.6-4-9s1.4-6.6 4-9z"/></symbol>
 <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/></symbol>
 </svg>
@@ -77,6 +78,16 @@
     <div class="check">
       <svg class="i"><use href="#i-bolt"/></svg>
       <div class="grow"><b>Smooth video</b><span>Without a prompt the picture updates about once a second. Choose <b>Smooth</b> on the other device and the phone asks to share its screen (tap <b>Start now</b> here, or on the picture from there). Android stops it each time the phone locks. Until then the phone keeps the permission, so Android's screen-sharing icon stays on between sessions even when nobody is watching.</span></div>
+    </div>
+  </section>
+
+  <section class="card section" id="near">
+    <h2>On this network</h2>
+    <p class="lead">While this phone can be controlled, devices on the same Wi-Fi can search for it. They see its name and that it runs OwnDesk; pairing still needs a code from this phone.</p>
+    <div class="check">
+      <svg class="i"><use href="#i-wifi"/></svg>
+      <div class="grow"><b id="vistitle">Checking…</b><span id="vistext"></span></div>
+      <button id="visbtn" hidden></button>
     </div>
   </section>
 
@@ -172,7 +183,15 @@ function showStatus(s) {
   $('fp').textContent = fp.length > 30 ? `${fp.slice(0, 11)} … ${fp.slice(-11)}` : fp;
   $('fp').title = fp;
   if (s.problem) say(s.problem, 'bad');
+  $('vistitle').textContent = s.visible ? 'Devices searching this network find this phone' : 'Hidden from searches';
+  $('vistext').textContent = s.visible ? 'Paired devices also find it again by themselves when its address changes.'
+    : 'Paired devices still connect at the addresses they know, but can’t find this phone again if its address changes.';
+  $('visbtn').hidden = false;
+  $('visbtn').textContent = s.visible ? 'Hide this phone' : 'Let devices find it';
 }
+$('visbtn').onclick = async () => {
+  try { showStatus(await invoke('phone_host_visible', { on: !status?.visible })); } catch (e) { say(why(e), 'bad'); }
+};
 
 // The rendezvous server: reaching this phone from another network.
 function showAway(r) {

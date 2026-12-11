@@ -26,14 +26,15 @@ Copy-Item 'android\res\*' 'src-tauri\gen\android\app\src\main\res' -Recurse -For
 
 # Permissions: Android 17 blocks connections on the local network without
 # ACCESS_LOCAL_NETWORK; the phone host needs a foreground service (with its
-# notification) and may ask to run unrestricted in the background.
+# notification) and may ask to run unrestricted in the background, and holds
+# a Wi-Fi multicast lock so devices searching the network can find it.
 $manifest = 'src-tauri\gen\android\app\src\main\AndroidManifest.xml'
 $xml = Get-Content $manifest -Raw
 $internet = '<uses-permission android:name="android.permission.INTERNET" />'
 foreach ($permission in 'ACCESS_LOCAL_NETWORK', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE',
                         'FOREGROUND_SERVICE_MEDIA_PROJECTION', 'FOREGROUND_SERVICE_MICROPHONE',
                         'RECORD_AUDIO', 'POST_NOTIFICATIONS', 'REQUEST_INSTALL_PACKAGES',
-                        'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS') {
+                        'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', 'CHANGE_WIFI_MULTICAST_STATE') {
     $line = "<uses-permission android:name=`"android.permission.$permission`" />"
     if (-not $xml.Contains($line)) { $xml = $xml.Replace($internet, "$internet`n    $line") }
 }

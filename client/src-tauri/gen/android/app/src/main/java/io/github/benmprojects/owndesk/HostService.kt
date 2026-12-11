@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 
@@ -96,10 +97,31 @@ class HostService : Service() {
 
   override fun onBind(intent: Intent?): IBinder? = null
 
+  // Devices searching the Wi-Fi for hosts ask with a broadcast, which Android
+  // drops to save power unless an app holds this lock. Held only while the
+  // phone can be controlled.
+  private var searchLock: WifiManager.MulticastLock? = null
+
+  private fun hearSearches(on: Boolean) {
+    try {
+      if (on && searchLock == null) {
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        searchLock = wifi.createMulticastLock("owndesk-search").apply {
+          setReferenceCounted(false)
+          acquire()
+        }
+      } else if (!on) {
+        searchLock?.let { if (it.isHeld) it.release() }
+        searchLock = null
+      }
+    } catch (_: Throwable) {}
+  }
+
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     if (intent?.action == STOP) {
       try { nativeStop() } catch (_: Throwable) {}
       running = false
+      hearSearches(false)
       stopForeground(STOP_FOREGROUND_REMOVE)
       stopSelf()
       return START_NOT_STICKY
@@ -116,6 +138,7 @@ class HostService : Service() {
       startForeground(NOTIFICATION, notification)
     }
     running = true
+    hearSearches(true)
     if (intent?.action == PROJECTION) projectionReady = true
     // If Android ends the app, the host ends with it: don't restart the
     // service alone (it would claim the phone can be controlled when it can't).
@@ -124,6 +147,7 @@ class HostService : Service() {
 
   override fun onDestroy() {
     running = false
+    hearSearches(false)
     super.onDestroy()
   }
 }

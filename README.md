@@ -72,6 +72,12 @@ Android 11 or later, and black-screen mode Android 14 or later.
   addresses, and locks out repeated failed sign-ins. Video and sound are
   WebRTC (DTLS-SRTP); everything else is HTTPS pinned to the PC's
   certificate.
+- **Finding hosts:** a host answers devices searching the local network (UDP
+  port 28080) with its name and certificate fingerprint, so the app can list
+  it under **Add a PC** and find it again when its address changes. That
+  gives no access: pairing still needs the code, and the app checks the
+  certificate before it uses an address. Turn it off on the **This PC** page
+  or with `owndesk discovery off`.
 - **A browser is weaker than the app.** The app checks the PC's certificate
   itself on every connection. A page in a browser cannot see the certificate
   at all, and the PC's self-signed certificate makes the browser show a

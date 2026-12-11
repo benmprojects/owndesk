@@ -20,6 +20,7 @@
 <symbol id="i-pointer" viewBox="0 0 24 24"><path d="M6 3.5l12 7.2-5.4 1.3 3.2 6.4-2.6 1.3-3.2-6.4L6 17.5z"/></symbol>
 <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
 <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+<symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 9.5a14 14 0 0 1 19 0M5.5 12.8a9.5 9.5 0 0 1 13 0M8.6 16a5 5 0 0 1 6.8 0"/><circle cx="12" cy="19.2" r=".9"/></symbol>
 <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.4 4 5.6 4 9s-1.4 6.6-4 9c-2.6-2.4-4-5.6-4-9s1.4-6.6 4-9z"/></symbol>
 </svg>
 <main>
@@ -54,6 +55,15 @@
   </section>
 
   <div id="whenon" hidden>
+  <section class="card section" id="near" hidden>
+    <h2>On this network</h2>
+    <p class="lead">Devices on the same network can search for this PC. They see its name and that it runs OwnDesk; pairing still needs a code from this PC.</p>
+    <div class="check">
+      <svg class="i"><use href="#i-wifi"/></svg>
+      <div class="grow"><b id="vistitle">Checking…</b><span id="vistext"></span></div>
+      <button id="visbtn" hidden></button>
+    </div>
+  </section>
   <section class="card section" id="away">
     <h2>Away from home</h2>
     <p class="lead">With your own rendezvous server, paired devices reach this PC from any network, without Tailscale. The server only passes encrypted data along; it can't see or control anything.</p>
@@ -171,9 +181,25 @@ function show(s) {
   $('fp').textContent = fp.length > 30 ? `${fp.slice(0, 11)} … ${fp.slice(-11)}` : fp;
   $('fp').title = fp;
   $('ver').textContent = host.version + (host.version !== s.app_version ? ` (the app is ${s.app_version})` : '');
+  showNear(host.discovery);
   showAway(host.rendezvous || {}, s.offers || []);
   showDevices(host.devices);
 }
+
+// Whether devices searching the network find this PC. A host from before
+// searching existed says nothing about it, and the section stays away.
+function showNear(d) {
+  $('near').hidden = !d;
+  if (!d) return;
+  $('vistitle').textContent = d.visible ? 'Devices searching this network find this PC' : 'Hidden from searches';
+  $('vistext').textContent = !d.visible ? 'Paired devices still connect at the addresses they know, but can’t find this PC again if its address changes.'
+    : d.listening ? 'Paired devices also find it again by themselves when its address changes.'
+    : `Not answering yet: UDP port ${d.port} is in use by something else. It is tried again every minute.`;
+  $('vistext').className = d.visible && !d.listening ? 'warn' : '';
+  $('visbtn').hidden = false;
+  $('visbtn').textContent = d.visible ? 'Hide this PC' : 'Let devices find it';
+}
+$('visbtn').onclick = () => change({ do: 'discovery', on: !status?.host?.discovery?.visible });
 
 async function refresh() {
   if (busy) return;

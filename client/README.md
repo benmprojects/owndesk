@@ -167,6 +167,38 @@ and explains it in plain words: which network, delay, steadiness, lost
 packets, frame rate and picture quality, with an overall verdict. The last 20
 checks for each PC are kept on this device under **Earlier checks**.
 
+## Finding PCs on this network
+
+The app searches the network it is on for OwnDesk hosts: PCs with the host
+turned on, and phones that can be controlled.
+
+- **Saved PCs are found again by themselves.** When a PC's address changes
+  (the router hands it a new one), the app looks for it on the local network,
+  checks it is the same PC (its certificate, over the pinned HTTPS
+  connection) and keeps the new address. There is nothing to do.
+- **Add a PC lists what is there.** Open **Add a PC** and the PCs and phones
+  that answered are shown, with the ones already added marked. Picking one
+  says where on it to get the pairing code. Pairing still needs that code:
+  being found gives no access.
+- **How it works.** The app sends one small broadcast question on UDP port
+  28080. Each host answers the asker with its name, its certificate
+  fingerprint, its port and whether it is a PC or a phone, which is what it
+  already tells anything on the network that connects to it. An answer is
+  only a hint: no address is used before the certificate check. Hosts answer
+  private (LAN) and Tailscale addresses only, a few times a second at most.
+  A search reaches the same network only, not across routers, past a guest
+  Wi-Fi's isolation, or over Tailscale.
+- **Hiding a host.** A host answers unless it is told not to: **This PC → On
+  this network → Hide this PC** (or `owndesk discovery off`), and the same on
+  **This phone**. A hidden host is still reached at the addresses devices
+  know for it, but it is not found again if its address changes.
+- A phone holds a Wi-Fi multicast lock while it can be controlled, so that
+  Android lets the question through.
+
+Code: `src/discovery.rs` at the top of the repository (the question, the
+answer and the host's side, shared with the phone host) and `src/finder.rs`
+here (searching, and keeping a found address).
+
 ## This phone (the phone as a host)
 
 On Android, **This phone** (on the machine list) lets your other devices see
@@ -260,7 +292,8 @@ turns it on and manages it.
 - **What the page shows** needs no approval: whether the service is running
   (asked of the service manager) and the status the running host publishes in
   `%ProgramData%\owndesk-public\status.json`: version, addresses, paired
-  devices' names and permissions, the rendezvous server's address and state.
+  devices' names and permissions, the rendezvous server's address and state,
+  and whether it answers searches of the network.
   Ordinary users can read that file but not change it. It holds no keys.
 - **What the page changes** needs administrator approval each time. The app
   starts `owndesk-host.exe app-do <port>` elevated (Windows shows its

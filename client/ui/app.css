@@ -90,6 +90,14 @@ label { display:block; color:var(--dim); font-size:13px; font-weight:500; margin
 .way .wi .i { width:20px; height:20px; }
 .way span { display:block; }
 .way small { display:block; color:var(--dim); font-weight:400; font-size:12.5px; margin-top:2px; }
+.nearhead { display:flex; align-items:center; gap:10px; margin:0 0 8px; }
+.nearhead b { font-weight:600; flex:none; }
+.nearhead span { flex:1; min-width:0; color:var(--dim); font-size:13px; }
+.nearhead button { padding:5px 10px; font-size:13px; flex:none; }
+#nearlist { margin:0 0 16px; }
+#nearlist:empty { display:none; }
+.way.picked { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset; }
+.way[disabled] { opacity:.6; cursor:default; }
 .or { display:flex; align-items:center; gap:12px; color:var(--faint); font-size:12.5px; margin:4px 0 10px; }
 .or::before, .or::after { content:""; flex:1; height:1px; background:var(--line); }
 #camera { position:relative; margin-bottom:12px; }

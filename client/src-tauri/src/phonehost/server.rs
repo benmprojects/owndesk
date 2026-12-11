@@ -149,12 +149,18 @@ fn start() -> Result<(), String> {
     let _ = auth::FINGERPRINT.set(identity.fingerprint.clone());
     let listener = bind().map_err(|e| format!("Could not open a port for other devices: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or_else(|_| port());
     *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *running = Some(tauri::async_runtime::spawn(async move {
         WATCHING.call_once(auth::watch_revocations);
         super::bridge::start().await;
         let result = match tokio::net::TcpListener::from_std(listener) {
-            Ok(listener) => tls::serve(listener, &identity, router()).await,
+            // Devices searching the local network get an answer for as long
+            // as the host is on.
+            Ok(listener) => tokio::select! {
+                served = tls::serve(listener, &identity, router()) => served,
+                _ = super::discovery::serve(port) => Ok(()),
+            },
             Err(e) => Err(e.into()),
         };
         if let Err(e) = result {
@@ -302,6 +308,7 @@ fn status() -> Value {
         "addresses": addresses(),
         "fingerprint": fingerprint,
         "devices": store::load_devices().len(),
+        "visible": super::discovery::visible(),
         "problem": PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         "android": cfg!(target_os = "android"),
     })
@@ -463,6 +470,15 @@ pub async fn phone_host_set(id: String, perms: store::Perms) -> Result<Value, St
     .map_err(err)?;
     audit::record(Event::Changed, &format!("\"{name}\" ({device_id}): {} -> {}", before.describe(), perms.describe()));
     Ok(devices_json())
+}
+
+/// Whether devices searching the local network find this phone.
+#[tauri::command]
+pub async fn phone_host_visible(on: bool) -> Result<Value, String> {
+    setup();
+    super::discovery::set_visible(on).map_err(err)?;
+    audit::record(Event::Changed, if on { "this phone now answers devices searching the network" } else { "this phone no longer answers devices searching the network" });
+    Ok(status())
 }
 
 #[tauri::command]

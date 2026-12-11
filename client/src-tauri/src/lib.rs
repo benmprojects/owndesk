@@ -13,6 +13,7 @@ mod appwindow;
 #[path = "../../../src/clipwin.rs"]
 mod clipwin;
 mod filemgr;
+mod finder;
 #[cfg(target_os = "android")]
 mod keystore;
 mod link;
@@ -78,6 +79,10 @@ fn addresses(host: &Host) -> Vec<String> {
     list
 }
 
+/// How long the addresses a host is saved with get before the local network
+/// is searched for it as well.
+const SEARCH_AFTER: Duration = Duration::from_millis(300);
+
 /// The address to use: whichever answers "are you there" first. A direct
 /// address is preferred, so the rendezvous server wins only if no direct one
 /// has answered a moment after it did. On failure, why each one failed.
@@ -95,6 +100,16 @@ async fn best_address(host: &Host) -> Result<String, String> {
             (address, outcome)
         });
     }
+    // Its address may have changed: after a moment for the known ones,
+    // search the local network for it too.
+    let saved = host.clone();
+    tries.spawn(async move {
+        tokio::time::sleep(SEARCH_AFTER).await;
+        match finder::refind(&saved, true).await {
+            Some((address, _)) => (address, Ok(())),
+            None => ("this network".to_string(), Err("it did not answer a search".to_string())),
+        }
+    });
     let mut through_server = None;
     let mut errors: Vec<String> = Vec::new();
     let grace = tokio::time::sleep(Duration::from_secs(3600));
@@ -241,6 +256,15 @@ async fn probe(host_id: String) -> Result<Value, String> {
             (address, hello)
         });
     }
+    // Its address may have changed: search the local network for it too.
+    let saved = host.clone();
+    tries.spawn(async move {
+        tokio::time::sleep(SEARCH_AFTER).await;
+        match finder::refind(&saved, false).await {
+            Some((address, hello)) => (address, Some(hello)),
+            None => (String::new(), None),
+        }
+    });
     while let Some(Ok((address, hello))) = tries.join_next().await {
         if let Some(hello) = hello {
             // "android" for a phone host; older hosts don't say (a PC).
@@ -345,7 +369,7 @@ async fn sign_in_to(host: &Host) -> Result<Value, String> {
     // Start with the address that answers now; with several addresses and the
     // host away, trying them one after another would take a long time.
     let mut order = addresses(host);
-    if order.len() > 1 {
+    if !order.is_empty() {
         let best = best_address(host).await.map_err(|why| fail(0, format!("{} is not reachable ({why})", host.name)))?;
         order.retain(|a| a != &best);
         order.insert(0, best);
@@ -506,6 +530,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         list_hosts,
         probe,
+        finder::discover,
         device_name,
         device_id,
         system_bars,
@@ -546,6 +571,7 @@ pub fn run() {
         phonehost::server::phone_host_revoke,
         phonehost::server::phone_host_set,
         phonehost::server::phone_host_rename,
+        phonehost::server::phone_host_visible,
         phonehost::server::phone_host_log,
         phonehost::server::phone_rendezvous,
         phonehost::server::phone_rendezvous_set,
@@ -564,6 +590,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         list_hosts,
         probe,
+        finder::discover,
         device_name,
         device_id,
         system_bars,
@@ -597,6 +624,7 @@ pub fn run() {
         phonehost::server::phone_host_revoke,
         phonehost::server::phone_host_set,
         phonehost::server::phone_host_rename,
+        phonehost::server::phone_host_visible,
         phonehost::server::phone_host_log,
         phonehost::server::phone_rendezvous,
         phonehost::server::phone_rendezvous_set,

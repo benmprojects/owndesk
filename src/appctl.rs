@@ -145,6 +145,12 @@ fn handle(request: &Value) -> Result<Value> {
             audit::record(Event::Changed, &format!("rendezvous server set to {}", server.url));
             Ok(json!({ "url": server.url }))
         }
+        "discovery" => {
+            let on = flag("on", true);
+            crate::discovery::set_visible(on)?;
+            audit::record(Event::Changed, if on { "this PC now answers devices searching the network" } else { "this PC no longer answers devices searching the network" });
+            Ok(json!({}))
+        }
         "rendezvous-off" => {
             rendezvous::clear()?;
             audit::record(Event::Changed, "rendezvous server removed");
@@ -372,6 +378,7 @@ pub async fn publish_status(fingerprint: String, port: u16) {
             "addresses": addresses,
             "devices": devices,
             "rendezvous": { "url": rendezvous::load().map(|s| s.url), "status": rendezvous::status() },
+            "discovery": { "visible": crate::discovery::visible(), "listening": crate::discovery::listening(), "port": crate::discovery::PORT },
             "managed": managed(),
         })
         .to_string();
