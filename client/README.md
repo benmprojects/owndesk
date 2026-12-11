@@ -98,7 +98,9 @@ Needs the PC to allow this device the clipboard or files permission
   does the locking when your session ends, however it ends, so a connection
   that is lost locks it too. Switching to another screen of the same PC is
   not a disconnect. It applies to whole-screen sessions, and needs the
-  Control permission.
+  Control permission. The same setting is on each PC's and phone's card on
+  the main window (the lock button, and a **Locks on exit** label when it is
+  on), so it can be seen and set before connecting.
 
 ## Link check
 

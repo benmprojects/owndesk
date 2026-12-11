@@ -14,6 +14,7 @@
   <symbol id="i-qr" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2M20 14v.01M14 20h.01M17 17v3h3"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
   <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 7.6-1.7"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.2-7.5 9.5-4.3-1.3-7.5-4.9-7.5-9.5V6z"/></symbol>
   <symbol id="i-pointer" viewBox="0 0 24 24"><path d="M6 3.5l12 7.2-5.4 1.3 3.2 6.4-2.6 1.3-3.2-6.4L6 17.5z"/></symbol>
   <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
@@ -126,6 +127,11 @@ function chip(text, kind = '', icon = '') {
   return c;
 }
 
+// "Lock on exit" for a PC or phone, kept on this device. The viewer reads the
+// same setting when it connects, and its own Keys menu changes it too.
+const lockKey = id => 'owndesk.lockend.' + id;
+const locksOnExit = id => { try { return localStorage.getItem(lockKey(id)) === 'on'; } catch { return false; } };
+
 const status = {};
 async function render() {
   const hosts = await invoke('list_hosts');
@@ -159,6 +165,8 @@ async function render() {
       h.perms.control ? chip('Control', '', 'pointer') : chip('View only', '', 'eye'),
       h.perms.unattended ? chip('Unattended', '', 'unlock') : chip('The PC asks first', '', 'shield'),
     );
+    const locks = h.perms.control && locksOnExit(h.id);
+    if (locks) meta.append(chip('Locks on exit', '', 'lock'));
     const when = document.createElement('span'); when.className = 'when'; when.textContent = ago(h.last_connected);
     info.append(name, meta, when);
     info.onclick = () => connect(h);
@@ -174,7 +182,21 @@ async function render() {
       await invoke('forget_host', { hostId: h.id }); render();
     } });
     rename.setAttribute('aria-label', 'Rename'); forget.setAttribute('aria-label', 'Forget this PC');
-    actions.append(go, rename, forget);
+    actions.append(go);
+    // Locking is part of controlling: a view-only pairing can't ask for it.
+    if (h.perms.control) {
+      const what = s?.os === 'android' ? 'phone' : 'PC';
+      const lock = Object.assign(document.createElement('button'), {
+        className: 'ghost icon' + (locks ? ' on' : ''), innerHTML: ico('lock'),
+        title: locks ? `Lock on exit is on: this ${what} locks when you disconnect, or if the connection is lost. Press to turn it off.`
+                     : `Lock on exit is off. Press to have this ${what} lock when you disconnect, or if the connection is lost.`,
+        onclick: () => { try { localStorage.setItem(lockKey(h.id), locks ? 'off' : 'on'); } catch {} render(); },
+      });
+      lock.setAttribute('aria-label', 'Lock on exit');
+      lock.setAttribute('aria-pressed', String(locks));
+      actions.append(lock);
+    }
+    actions.append(rename, forget);
     card.append(icon, info, actions);
     hostsEl.append(card);
   }
