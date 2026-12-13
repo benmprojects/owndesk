@@ -16,8 +16,9 @@ use crate::net;
 use crate::phonehost::discovery::{self, Found};
 use crate::store::{self, Host};
 
-/// How long a search listens for answers.
-const SEARCH: Duration = Duration::from_millis(900);
+/// How long a search listens for answers. It asks several times in that
+/// time (see `discovery.rs`): a phone asleep on Wi-Fi misses some.
+const SEARCH: Duration = Duration::from_millis(1800);
 /// How long a search's answers stand in for another search.
 const FRESH: Duration = Duration::from_secs(4);
 /// The most addresses kept for one host.

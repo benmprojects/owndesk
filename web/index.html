@@ -157,6 +157,22 @@
   #dock button .i { width:22px; height:22px; }
   #dock button:active { background:var(--hover); }
   #dock button.on { color:var(--accent-text); background:var(--accent-soft); }
+  /* Extra keys for a phone's keyboard: pages of them, above the dock. */
+  #keypad { flex:none; padding:4px 6px 2px; background:var(--bg); border-top:1px solid var(--line); touch-action:none;
+    user-select:none; -webkit-user-select:none; }
+  #keypad[hidden] { display:none; }
+  #keypad .tabs { display:flex; gap:4px; margin-bottom:4px; }
+  #keypad .tabs button { flex:1; min-width:0; height:30px; padding:0 4px; border:none; background:none; border-radius:8px;
+    color:var(--dim); font-size:12.5px; font-weight:500; white-space:nowrap; }
+  #keypad .tabs button.on { color:var(--accent-text); background:var(--accent-soft); }
+  #keypad .tabs button.held { color:var(--accent-text); text-decoration:underline; }
+  #keypad .tabs button.end { flex:none; width:44px; display:flex; align-items:center; justify-content:center; }
+  #keypad .tabs button.end .i { width:20px; height:20px; }
+  #keypad .keys { display:grid; gap:4px; }
+  #keypad .keys button { min-width:0; height:38px; padding:0; border:1px solid var(--line); border-radius:8px;
+    background:var(--surface); color:var(--text); font-size:13.5px; white-space:nowrap; overflow:hidden; }
+  #keypad .keys button.down { background:var(--hover); }
+  #keypad .keys button.on { color:var(--accent-text); background:var(--accent-soft); border-color:transparent; font-weight:600; }
 
   /* The bottom sheet on phones (follows light or dark). */
   #sheet { position:fixed; inset:0; z-index:20; display:flex; align-items:flex-end; background:var(--scrim); animation:fade .15s ease-out; }
@@ -439,6 +455,7 @@
       </div>
     </div>
   </div>
+  <div id="keypad" hidden></div>
   <div id="dock">
     <button id="dgesture"><svg class="i"><use href="#i-hand"/></svg><span>Scroll</span></button>
     <button id="dlayout"><svg class="i"><use href="#i-fit"/></svg><span>Fit</span></button>
@@ -969,6 +986,7 @@ function teardown(switching = false) {
   stopTransfers();
   releaseAll();
   closeKeys();
+  resetKeypad(!switching);
   fmClose();
   showPrivacy({ on: false });
   if (switching && lockEnd) send({ t: 'lockend', on: false });
@@ -1361,6 +1379,7 @@ function endTwo() {
 
 view.addEventListener('pointerdown', e => {
   if (e.target === softkeys) return;
+  forgetTyped(); // the caret at the other end may be about to move
   if (e.pointerType !== 'touch') return mouseDown(e);
   if (!pictureRect()) return;
   e.preventDefault();
@@ -1520,23 +1539,118 @@ document.addEventListener('pointerdown', e => {
   if (!keysMenu.hidden && !keysMenu.contains(e.target) && !$('keysbtn').contains(e.target)) closeKeys();
 }, true);
 
-// On-screen keyboards (Android, iOS) mostly don't report key codes, so read
-// the text they produce from a hidden field instead.
+// On-screen keyboards (Android, iOS) mostly don't report key codes, so the
+// text they produce is read from a hidden field instead.
+//
+// The field keeps what has been typed, and every change to it is sent as the
+// difference from what the other end already has: Backspaces for what went,
+// then the new text. A keyboard that builds a word before it commits it, or
+// corrects the word afterwards, so shows up letter by letter, and however
+// many events it raises for one change, nothing is sent twice. The field is
+// never altered while the keyboard is in the middle of a word: some keyboards
+// answer that by typing the word again.
 $('kbd').onclick = () => softkeys.focus();
 function tap(code) { send({ t: 'kd', code }); send({ t: 'ku', code }); }
+// Ctrl, Alt, Shift and the Windows key from the extra keys wait here for the
+// next key, whichever keyboard it comes from.
+const latched = new Set();
+const CHAR_CODES = { ' ': 'Space', '-': 'Minus', '=': 'Equal', ',': 'Comma', '.': 'Period', '/': 'Slash', ';': 'Semicolon',
+  "'": 'Quote', '[': 'BracketLeft', ']': 'BracketRight', '\\': 'Backslash', '`': 'Backquote', '+': 'NumpadAdd', '*': 'NumpadMultiply' };
+function charCode(ch) {
+  if (/^[a-z]$/i.test(ch)) return 'Key' + ch.toUpperCase();
+  if (/^[0-9]$/.test(ch)) return 'Digit' + ch;
+  return CHAR_CODES[ch] || '';
+}
+function takeLatched() {
+  const mods = [...latched];
+  latched.clear();
+  showLatched();
+  return mods;
+}
+// Text from a keyboard. With Ctrl or the like waiting, one character goes as
+// that key held with them (Ctrl+C), which text alone can't say. True if it did.
+function sendText(s) {
+  const code = latched.size && Array.from(s).length === 1 ? charCode(s) : '';
+  if (!code) {
+    if (latched.size) takeLatched();
+    send({ t: 'tx', s });
+    return false;
+  }
+  releaseAll();
+  const mods = takeLatched();
+  for (const m of mods) send({ t: 'kd', code: m });
+  send({ t: 'kd', code, k: s });
+  setTimeout(() => { send({ t: 'ku', code }); for (const m of mods.reverse()) send({ t: 'ku', code: m }); }, 60);
+  return true;
+}
+let typed = [];            // what the other end has had from the field, a character at a time
+let settled = [];          // the start of the field, sent before the typing moved on: not gone back over
+let composing = false;     // the keyboard is in the middle of a word
+let forgetAfterWord = false;
+let keyFallback = 0;
+function syncTyped() {
+  const now = Array.from(softkeys.value);
+  let kept = 0;
+  while (kept < settled.length && kept < now.length && settled[kept] === now[kept]) kept++;
+  // Settled text cut short is Backspace pressed past the start of what was
+  // typed here. Settled text the keyboard rewrote counts as new text.
+  let gone = kept === now.length ? settled.length - kept : 0;
+  settled = settled.slice(0, kept);
+  const rest = now.slice(kept);
+  let same = 0;
+  while (same < typed.length && same < rest.length && typed[same] === rest[same]) same++;
+  for (gone += typed.length - same; gone > 0; gone--) tap('Backspace');
+  const more = rest.slice(same).join('');
+  const keyed = more && sendText(more);
+  typed = rest;
+  // A key held with Ctrl is not text for the keyboard to come back and correct.
+  if (keyed) forgetTyped();
+}
+// A fresh start, so the keyboard can't go back over text that is no longer
+// where the typing is. In the middle of a word the field is left alone until
+// the word is finished, and what it holds is set aside as settled.
+function forgetTyped() {
+  if (composing) { forgetAfterWord = true; settled = Array.from(softkeys.value); typed = []; return; }
+  forgetAfterWord = false;
+  typed = [];
+  settled = [];
+  if (softkeys.value) softkeys.value = '';
+}
+function afterTyping() {
+  if (composing) return;
+  // Between words, and with a fair run behind it, start afresh.
+  if (forgetAfterWord || (typed.length > 60 && /\s$/.test(softkeys.value))) forgetTyped();
+}
+softkeys.addEventListener('compositionstart', () => { composing = true; });
+softkeys.addEventListener('compositionend', () => { composing = false; syncTyped(); afterTyping(); });
+softkeys.addEventListener('input', () => { syncTyped(); afterTyping(); });
 softkeys.addEventListener('beforeinput', e => {
-  if (e.inputType === 'deleteContentBackward') { tap('Backspace'); e.preventDefault(); }
-  else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') { tap('Enter'); e.preventDefault(); }
+  const enter = e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph';
+  // With nothing in the field there is nothing here for Backspace to take,
+  // so it is the other end's to act on.
+  const back = !enter && e.inputType.startsWith('delete') && !softkeys.value;
+  if (!enter && !back) return;
+  e.preventDefault();
+  clearTimeout(keyFallback);
+  if (enter) { syncTyped(); tap('Enter'); forgetTyped(); }
+  else tap(e.inputType.endsWith('Forward') ? 'Delete' : 'Backspace');
 });
-softkeys.addEventListener('input', e => {
-  if (e.isComposing) return;
-  if (softkeys.value) send({ t: 'tx', s: softkeys.value });
-  softkeys.value = '';
+// Keys a keyboard does report: Backspace and Enter when no change to the
+// field follows them, and the keys that move the caret.
+const SOFT_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Tab', 'Escape', 'Delete'];
+softkeys.addEventListener('keydown', e => {
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === 'Enter' || (e.key === 'Backspace' && !softkeys.value)) {
+    const code = e.key;
+    clearTimeout(keyFallback);
+    keyFallback = setTimeout(() => { if (code === 'Enter') { syncTyped(); tap('Enter'); forgetTyped(); } else tap('Backspace'); }, 60);
+  } else if (SOFT_KEYS.includes(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault();
+    if (e.key !== 'Delete') forgetTyped();
+    tap(e.key);
+  }
 });
-softkeys.addEventListener('compositionend', () => {
-  if (softkeys.value) send({ t: 'tx', s: softkeys.value });
-  softkeys.value = '';
-});
+softkeys.addEventListener('blur', () => { composing = false; forgetTyped(); });
 
 // ---- an app in a window of its own ----------------------------------------------
 const noteBox = $('note');
@@ -1713,6 +1827,183 @@ pickTabs.querySelector('[data-pick="all"]').onclick = () => pickAll();
 pickSearch.oninput = () => renderApps(list, pickSearch.value, pickFromPicker);
 $('refresh').onclick = () => { if (pickTab === 'all') { allApps = null; pickAll(); } else loadWindows(); };
 
+// ---- extra keys for a phone's keyboard ---------------------------------------------
+// A phone's keyboard has no Esc, Ctrl, arrows or F keys. The dock's Keyboard
+// button brings up pages of them above the dock, along with the phone's own
+// keyboard. Ctrl, Alt, Shift and Win wait for the next key, from either
+// keyboard, so Ctrl then C on the phone's keyboard is Ctrl+C.
+const keypad = $('keypad');
+const KEYPAGE_KEY = 'owndesk.keypage';
+const BKSP = { l: '\u232B', code: 'Backspace', rep: true }, ENTER = { l: '\u23CE', code: 'Enter' };
+const textKey = s => ({ l: s, s });
+// `pc`: only for a whole PC screen (a single app is refused the Windows key).
+// `rep`: repeats while held. `s`: goes as text unless Ctrl or the like waits.
+const KEY_PAGES = [
+  { name: 'Keys', keys: [
+    { l: 'Esc', code: 'Escape' }, { l: 'Tab', code: 'Tab' }, { l: 'Ctrl', mod: 'ControlLeft' }, { l: 'Alt', mod: 'AltLeft' },
+    { l: 'Shift', mod: 'ShiftLeft' }, { l: 'Win', mod: 'MetaLeft', pc: true },
+    { l: 'Start', code: 'MetaLeft', pc: true }, { l: 'Menu', code: 'ContextMenu' }, { l: 'Ins', code: 'Insert' },
+    { l: 'Del', code: 'Delete', rep: true }, BKSP, ENTER,
+  ] },
+  { name: 'Arrows', keys: [
+    { l: 'Home', code: 'Home' }, { l: '\u2191', code: 'ArrowUp', rep: true }, { l: 'End', code: 'End' },
+    { l: 'PgUp', code: 'PageUp', rep: true }, BKSP,
+    { l: '\u2190', code: 'ArrowLeft', rep: true }, { l: '\u2193', code: 'ArrowDown', rep: true },
+    { l: '\u2192', code: 'ArrowRight', rep: true }, { l: 'PgDn', code: 'PageDown', rep: true }, ENTER,
+  ] },
+  { name: 'F1\u2013F12', keys: Array.from({ length: 12 }, (_, i) => ({ l: 'F' + (i + 1), code: 'F' + (i + 1) })) },
+  { name: '123', keys: [...'1234567890'].map(textKey).concat([...'+-*/.,=%'].map(textKey), BKSP, ENTER) },
+];
+let keyPage = 0;
+try { keyPage = clamp(Math.floor(Number(localStorage.getItem(KEYPAGE_KEY)) || 0), 0, KEY_PAGES.length - 1); } catch {}
+
+function drawKeypad() {
+  keypad.textContent = '';
+  const tabs = document.createElement('div');
+  tabs.className = 'tabs';
+  KEY_PAGES.forEach((page, i) => {
+    const b = document.createElement('button');
+    b.tabIndex = -1;
+    b.textContent = page.name;
+    b.classList.toggle('on', i === keyPage);
+    b._act = () => {
+      keyPage = i;
+      try { localStorage.setItem(KEYPAGE_KEY, String(i)); } catch {}
+      drawKeypad();
+    };
+    tabs.append(b);
+  });
+  const kb = document.createElement('button');
+  kb.tabIndex = -1;
+  kb.className = 'end';
+  kb.innerHTML = ico('keyboard');
+  kb.setAttribute('aria-label', 'Show or hide the phone\u2019s keyboard');
+  kb._act = togglePhoneKeyboard;
+  tabs.append(kb);
+  const pc = current?.kind === 'screen' && !phoneState;
+  const keys = KEY_PAGES[keyPage].keys.filter(k => !k.pc || pc);
+  const grid = document.createElement('div');
+  grid.className = 'keys';
+  grid.style.gridTemplateColumns = `repeat(${Math.ceil(keys.length / 2)}, minmax(0, 1fr))`;
+  for (const k of keys) {
+    const b = document.createElement('button');
+    b.tabIndex = -1;
+    b.textContent = k.l;
+    b._key = k;
+    if (k.mod) b.dataset.mod = k.mod;
+    grid.append(b);
+  }
+  keypad.append(tabs, grid);
+  showLatched();
+}
+// Which of Ctrl, Alt, Shift and Win are waiting. On another page, the Keys
+// tab is marked instead.
+function showLatched() {
+  for (const b of keypad.querySelectorAll('[data-mod]')) b.classList.toggle('on', latched.has(b.dataset.mod));
+  const first = keypad.querySelector('.tabs button');
+  if (first) first.classList.toggle('held', latched.size > 0 && keyPage !== 0);
+}
+
+// One key of the strip is down for as long as the finger is on it, so the
+// arrows and Backspace can repeat, and never for less than a moment: some
+// programs miss a key pressed and let go in the same instant.
+let keyHeld = null;
+function keyRelease() {
+  const h = keyHeld;
+  if (!h) return;
+  keyHeld = null;
+  clearTimeout(h.wait);
+  clearInterval(h.repeat);
+  const up = () => { send({ t: 'ku', code: h.code }); for (const m of h.mods.reverse()) send({ t: 'ku', code: m }); };
+  const early = 60 - (now() - h.at);
+  if (early > 0) setTimeout(up, early); else up();
+}
+function keyPress(k) {
+  keyRelease();
+  if (k.mod) {
+    if (!latched.delete(k.mod)) latched.add(k.mod);
+    showLatched();
+    return;
+  }
+  releaseAll();
+  // The caret may be somewhere else after this: the phone's keyboard must not
+  // go back over what it typed before.
+  forgetTyped();
+  const code = k.code || charCode(k.s);
+  if (k.s && (!latched.size || !code)) {
+    if (latched.size) takeLatched();
+    send({ t: 'tx', s: k.s });
+    return;
+  }
+  const mods = takeLatched();
+  for (const m of mods) send({ t: 'kd', code: m });
+  const down = { t: 'kd', code, k: k.s };
+  send(down);
+  const h = keyHeld = { code, mods, at: now(), wait: 0, repeat: 0 };
+  if (k.rep) h.wait = setTimeout(() => { if (keyHeld === h) h.repeat = setInterval(() => send(down), 50); }, 450);
+}
+// Pressing the strip must not take the typing away from the phone's keyboard
+// (it would close), so nothing here is allowed to take focus. Keys act when
+// touched; the tabs act when let go, which is when a phone lets a page bring
+// its keyboard up.
+keypad.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  const b = e.target.closest('button');
+  if (!b || !b._key) return;
+  try { b.setPointerCapture(e.pointerId); } catch {}
+  b.classList.add('down');
+  keyPress(b._key);
+});
+keypad.addEventListener('pointerup', e => {
+  for (const b of keypad.querySelectorAll('.down')) b.classList.remove('down');
+  keyRelease();
+  const b = e.target.closest('button');
+  if (b && b._act) b._act();
+});
+keypad.addEventListener('pointercancel', () => {
+  for (const b of keypad.querySelectorAll('.down')) b.classList.remove('down');
+  keyRelease();
+});
+keypad.addEventListener('mousedown', e => e.preventDefault());
+keypad.addEventListener('touchstart', e => e.preventDefault(), { passive: false });
+keypad.addEventListener('contextmenu', e => e.preventDefault());
+
+// The phone's keyboard takes height from the page while it is up, which is
+// how the page can tell. (A browser that doesn't resize for it reads as
+// "down", and the button then only ever brings it up.)
+const pageHeight = () => window.visualViewport ? window.visualViewport.height : window.innerHeight;
+let tallest = 0, tallestAt = 0;
+function noteHeight() {
+  if (window.innerWidth !== tallestAt) { tallestAt = window.innerWidth; tallest = 0; }
+  tallest = Math.max(tallest, pageHeight());
+}
+noteHeight();
+window.addEventListener('resize', noteHeight);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', noteHeight);
+function togglePhoneKeyboard() {
+  const up = document.activeElement === softkeys && pageHeight() < tallest - 120;
+  softkeys.blur();
+  if (!up) softkeys.focus();
+}
+function showKeypad(on) {
+  keyRelease();
+  latched.clear();
+  keypad.hidden = !on;
+  $('dkbd').classList.toggle('on', on);
+  if (on) drawKeypad();
+  // The picture has more or less room now.
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(sendFit, 400);
+}
+// A session has ended (`close`), or another window of the same PC is about to
+// be shown: nothing stays held or waiting either way.
+function resetKeypad(close) {
+  keyRelease();
+  latched.clear();
+  if (keypad.hidden) return;
+  if (close) showKeypad(false); else showLatched();
+}
+
 // ---- phone workspace --------------------------------------------------------------
 // On a touch screen: a capsule on top shows the window (tap for the switcher,
 // swipe to go to the next window), and a dock below holds the tools.
@@ -1757,13 +2048,18 @@ function setDensity(next) {
 }
 $('dgesture').onclick = nextMode;
 $('dlayout').onclick = () => setLayout(layout === 'fit' ? 'original' : 'fit');
-$('dkbd').onclick = () => softkeys.focus();
+$('dkbd').onclick = () => {
+  const on = keypad.hidden;
+  showKeypad(on);
+  if (on) softkeys.focus(); else softkeys.blur();
+};
 $('dright').onclick = () => setRight(!rightArmed);
 $('dmore').onclick = () => openSheet('more');
 
 const windowEntries = () => entries.filter(w => (w.kind || 'window') === 'window');
 function showCapsule() {
   if (!phoneUI || !current) return;
+  if (!keypad.hidden) drawKeypad();   // the Windows key is only for a whole screen
   $('captitle').textContent = current.title;
   const icon = iconUrl(current.icon);
   $('capicon').hidden = !icon;

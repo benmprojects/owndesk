@@ -43,6 +43,20 @@ The viewer uses a phone layout on touch screens:
 - **Dock:** touch mode (Touch scroll, Trackpad, Direct touch), layout (Fit to
   phone or Original), keyboard, right-click (the next tap right-clicks) and
   More (view density, zoom to fit, full screen, disconnect).
+- **Keyboard:** the phone's own keyboard types on the PC letter by letter,
+  including while it is still building a word, and a word it corrects or
+  swaps for a suggestion is corrected on the PC too (Backspaces, then the new
+  text). Tapping the picture starts a new run, so the keyboard never goes
+  back over text the caret has moved away from.
+- **Extra keys:** the dock's Keyboard button also brings up a strip of the
+  keys a phone's keyboard lacks, in four pages: **Keys** (Esc, Tab, Ctrl, Alt,
+  Shift, Win, Start, Menu, Ins, Del), **Arrows** (with Home, End, PgUp, PgDn),
+  **F1-F12** and **123** (digits and sums). Ctrl, Alt, Shift and Win wait for
+  the next key, from the strip or from the phone's keyboard, so Ctrl then C
+  is Ctrl+C; tap one again to call it off. Arrows, Backspace and Del repeat
+  while held. The button at the end of the strip shows or hides the phone's
+  own keyboard, so the strip can be used alone with more of the picture in
+  view. Win and Start are only there for a whole PC screen.
 - **Fit to phone** resizes the app on the PC to the phone's shape and puts it
   back afterwards, even after a crash. It leaves a window alone once someone
   at the PC moves it.
@@ -180,8 +194,8 @@ turned on, and phones that can be controlled.
   that answered are shown, with the ones already added marked. Picking one
   says where on it to get the pairing code. Pairing still needs that code:
   being found gives no access.
-- **How it works.** The app sends one small broadcast question on UDP port
-  28080. Each host answers the asker with its name, its certificate
+- **How it works.** The app sends a small broadcast question on UDP port
+  28080, a few times over about two seconds. Each host answers the asker with its name, its certificate
   fingerprint, its port and whether it is a PC or a phone, which is what it
   already tells anything on the network that connects to it. An answer is
   only a hint: no address is used before the certificate check. Hosts answer
@@ -193,7 +207,9 @@ turned on, and phones that can be controlled.
   **This phone**. A hidden host is still reached at the addresses devices
   know for it, but it is not found again if its address changes.
 - A phone holds a Wi-Fi multicast lock while it can be controlled, so that
-  Android lets the question through.
+  Android lets the question through. A phone asleep on Wi-Fi still misses
+  some broadcasts, which is why the question is repeated; if a search misses
+  it, the next one (the main window looks every 20 seconds) usually finds it.
 
 Code: `src/discovery.rs` at the top of the repository (the question, the
 answer and the host's side, shared with the phone host) and `src/finder.rs`

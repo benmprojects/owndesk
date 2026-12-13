@@ -13,7 +13,8 @@
 //! can be told not to answer (`set_visible`).
 //!
 //! Only askers the host would accept a connection from are answered, and
-//! only a few times a second.
+//! only a few times a second. A search repeats its question a few times,
+//! because a phone asleep on Wi-Fi hears only some broadcasts.
 //!
 //! The phone host shares this file (see `client/src-tauri/src/phonehost`),
 //! and the app uses `find` from it.
@@ -34,8 +35,12 @@ const VERSION: u32 = 1;
 const MAX_QUESTION: usize = 256;
 const MAX_ANSWER: usize = 1024;
 /// Answers a second, to everybody and to one address.
-const PER_SECOND: u32 = 20;
-const PER_SECOND_EACH: u32 = 4;
+const PER_SECOND: u32 = 40;
+const PER_SECOND_EACH: u32 = 8;
+/// When a search asks again, in milliseconds from its start. A phone asleep
+/// on Wi-Fi hears only some broadcasts, so one question is not enough. Kept
+/// to four questions in any one second, which every host will answer.
+const ASK_AGAIN_AT: [u64; 4] = [300, 650, 1050, 1400];
 
 #[derive(Serialize, Deserialize)]
 struct Question {
@@ -268,20 +273,38 @@ async fn find_on(port: u16, sources: &[(Ipv4Addr, Option<Ipv4Addr>)], want: Opti
         if !sent {
             continue;
         }
-        let (heard, nonce) = (heard.clone(), nonce.clone());
+        let (heard, nonce, question, broadcast) = (heard.clone(), nonce.clone(), question.clone(), *broadcast);
+        let started = tokio::time::Instant::now();
         listeners.spawn(async move {
             let mut packet = [0u8; MAX_ANSWER + 1];
+            let mut asked = 0;
             loop {
-                match socket.recv_from(&mut packet).await {
-                    Ok((len, from)) => {
-                        if let Some(found) = read_answer(&packet[..len], from, &nonce) {
-                            if heard.send(found).is_err() {
-                                return;
+                // Listens, and asks again when it is time to.
+                let again = async {
+                    match ASK_AGAIN_AT.get(asked) {
+                        Some(at) => tokio::time::sleep_until(started + Duration::from_millis(*at)).await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    _ = again => {
+                        // By turns to everyone and to this network's own
+                        // broadcast address, where that is known.
+                        let to = broadcast.filter(|_| asked % 2 == 1).unwrap_or(Ipv4Addr::BROADCAST);
+                        let _ = socket.send_to(&question, (to, port)).await;
+                        asked += 1;
+                    }
+                    got = socket.recv_from(&mut packet) => match got {
+                        Ok((len, from)) => {
+                            if let Some(found) = read_answer(&packet[..len], from, &nonce) {
+                                if heard.send(found).is_err() {
+                                    return;
+                                }
                             }
                         }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue,
-                    Err(_) => return,
+                        Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue,
+                        Err(_) => return,
+                    },
                 }
             }
         });
@@ -367,7 +390,7 @@ mod tests {
         let start = Instant::now();
         let asked = |limiter: &mut Limiter, from: u8, at: Instant| answer(&question("abc"), lan(from), &me(), limiter, at).is_some();
         // One address gets a few...
-        let got = (0..10).filter(|_| asked(&mut limiter, 20, start)).count();
+        let got = (0..20).filter(|_| asked(&mut limiter, 20, start)).count();
         assert_eq!(got, PER_SECOND_EACH as usize);
         // ...everybody together gets some more, and then no one gets any.
         let got = (21..=60).filter(|from| asked(&mut limiter, *from, start)).count();
