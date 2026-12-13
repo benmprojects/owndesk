@@ -90,7 +90,7 @@
   .search { position:relative; flex:1; min-width:180px; }
   .search .i { position:absolute; left:11px; top:50%; transform:translateY(-50%); color:var(--faint); pointer-events:none; }
   .search input { padding-left:36px; }
-  #list { display:grid; gap:6px; }
+  #list { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; }
   .group { color:var(--dim); font-size:12.5px; font-weight:600; margin:14px 2px 2px; }
   .tiles { display:grid; grid-template-columns:repeat(auto-fill, minmax(190px, 1fr)); gap:8px; }
   .tile { flex-direction:column; align-items:flex-start; gap:10px; padding:14px; border-radius:12px; text-align:left;
@@ -157,18 +157,17 @@
   #dock button .i { width:22px; height:22px; }
   #dock button:active { background:var(--hover); }
   #dock button.on { color:var(--accent-text); background:var(--accent-soft); }
-  /* Extra keys for a phone's keyboard: pages of them, above the dock. */
-  #keypad { flex:none; padding:4px 6px 2px; background:var(--bg); border-top:1px solid var(--line); touch-action:none;
+  #dock button.held span { text-decoration:underline; }
+  /* Extra keys for a phone's keyboard: one page of them at a time, above the dock. */
+  #keypad { flex:none; display:flex; gap:4px; padding:4px 6px 2px; background:var(--bg); border-top:1px solid var(--line); touch-action:none;
     user-select:none; -webkit-user-select:none; }
   #keypad[hidden] { display:none; }
-  #keypad .tabs { display:flex; gap:4px; margin-bottom:4px; }
-  #keypad .tabs button { flex:1; min-width:0; height:30px; padding:0 4px; border:none; background:none; border-radius:8px;
-    color:var(--dim); font-size:12.5px; font-weight:500; white-space:nowrap; }
-  #keypad .tabs button.on { color:var(--accent-text); background:var(--accent-soft); }
-  #keypad .tabs button.held { color:var(--accent-text); text-decoration:underline; }
-  #keypad .tabs button.end { flex:none; width:44px; display:flex; align-items:center; justify-content:center; }
-  #keypad .tabs button.end .i { width:20px; height:20px; }
-  #keypad .keys { display:grid; gap:4px; }
+  #keypad .keys { flex:1; min-width:0; display:grid; gap:4px; }
+  #keypad .side { flex:none; width:40px; display:grid; gap:4px; }
+  #keypad .side button { height:38px; padding:0; border:none; background:none; border-radius:8px; color:var(--dim);
+    display:flex; align-items:center; justify-content:center; }
+  #keypad .side button:active { background:var(--hover); }
+  #keypad .side button .i { width:20px; height:20px; }
   #keypad .keys button { min-width:0; height:38px; padding:0; border:1px solid var(--line); border-radius:8px;
     background:var(--surface); color:var(--text); font-size:13.5px; white-space:nowrap; overflow:hidden; }
   #keypad .keys button.down { background:var(--hover); }
@@ -1829,11 +1828,12 @@ $('refresh').onclick = () => { if (pickTab === 'all') { allApps = null; pickAll(
 
 // ---- extra keys for a phone's keyboard ---------------------------------------------
 // A phone's keyboard has no Esc, Ctrl, arrows or F keys. The dock's Keyboard
-// button brings up pages of them above the dock, along with the phone's own
-// keyboard. Ctrl, Alt, Shift and Win wait for the next key, from either
-// keyboard, so Ctrl then C on the phone's keyboard is Ctrl+C.
+// button goes through them: the phone's own keyboard first, then that
+// keyboard with a page of extra keys above the dock, one page a press, and
+// after the last page everything is put away. Ctrl, Alt, Shift and Win wait
+// for the next key, from either keyboard, so Ctrl then C on the phone's
+// keyboard is Ctrl+C.
 const keypad = $('keypad');
-const KEYPAGE_KEY = 'owndesk.keypage';
 const BKSP = { l: '\u232B', code: 'Backspace', rep: true }, ENTER = { l: '\u23CE', code: 'Enter' };
 const textKey = s => ({ l: s, s });
 // `pc`: only for a whole PC screen (a single app is refused the Windows key).
@@ -1854,34 +1854,18 @@ const KEY_PAGES = [
   { name: 'F1\u2013F12', keys: Array.from({ length: 12 }, (_, i) => ({ l: 'F' + (i + 1), code: 'F' + (i + 1) })) },
   { name: '123', keys: [...'1234567890'].map(textKey).concat([...'+-*/.,=%'].map(textKey), BKSP, ENTER) },
 ];
-let keyPage = 0;
-try { keyPage = clamp(Math.floor(Number(localStorage.getItem(KEYPAGE_KEY)) || 0), 0, KEY_PAGES.length - 1); } catch {}
+// What the Keyboard button has up: 0 nothing, 1 the phone's keyboard, 2 and
+// up that keyboard with a page of extra keys (KEY_PAGES[board - 2]).
+let board = 0;
+// The phone's keyboard was seen up since it was asked for (see noteHeight).
+let seenUp = false;
 
 function drawKeypad() {
   keypad.textContent = '';
-  const tabs = document.createElement('div');
-  tabs.className = 'tabs';
-  KEY_PAGES.forEach((page, i) => {
-    const b = document.createElement('button');
-    b.tabIndex = -1;
-    b.textContent = page.name;
-    b.classList.toggle('on', i === keyPage);
-    b._act = () => {
-      keyPage = i;
-      try { localStorage.setItem(KEYPAGE_KEY, String(i)); } catch {}
-      drawKeypad();
-    };
-    tabs.append(b);
-  });
-  const kb = document.createElement('button');
-  kb.tabIndex = -1;
-  kb.className = 'end';
-  kb.innerHTML = ico('keyboard');
-  kb.setAttribute('aria-label', 'Show or hide the phone\u2019s keyboard');
-  kb._act = togglePhoneKeyboard;
-  tabs.append(kb);
+  const page = KEY_PAGES[board - 2];
+  if (!page) return;
   const pc = current?.kind === 'screen' && !phoneState;
-  const keys = KEY_PAGES[keyPage].keys.filter(k => !k.pc || pc);
+  const keys = page.keys.filter(k => !k.pc || pc);
   const grid = document.createElement('div');
   grid.className = 'keys';
   grid.style.gridTemplateColumns = `repeat(${Math.ceil(keys.length / 2)}, minmax(0, 1fr))`;
@@ -1893,15 +1877,29 @@ function drawKeypad() {
     if (k.mod) b.dataset.mod = k.mod;
     grid.append(b);
   }
-  keypad.append(tabs, grid);
+  // Beside the keys: the phone's own keyboard up or down (the page of keys
+  // stays, with more of the picture in view), and everything put away.
+  const side = document.createElement('div');
+  side.className = 'side';
+  const kb = document.createElement('button');
+  kb.tabIndex = -1;
+  kb.innerHTML = ico('keyboard');
+  kb.setAttribute('aria-label', 'Show or hide the phone keyboard');
+  kb._act = togglePhoneKeyboard;
+  const shut = document.createElement('button');
+  shut.tabIndex = -1;
+  shut.innerHTML = ico('x');
+  shut.setAttribute('aria-label', 'Close the keyboard');
+  shut._act = closeBoard;
+  side.append(kb, shut);
+  keypad.append(grid, side);
   showLatched();
 }
-// Which of Ctrl, Alt, Shift and Win are waiting. On another page, the Keys
-// tab is marked instead.
+// Which of Ctrl, Alt, Shift and Win are waiting. On a page without them, the
+// dock's button is marked instead.
 function showLatched() {
   for (const b of keypad.querySelectorAll('[data-mod]')) b.classList.toggle('on', latched.has(b.dataset.mod));
-  const first = keypad.querySelector('.tabs button');
-  if (first) first.classList.toggle('held', latched.size > 0 && keyPage !== 0);
+  $('dkbd').classList.toggle('held', latched.size > 0 && board !== 2);
 }
 
 // One key of the strip is down for as long as the finger is on it, so the
@@ -1974,8 +1972,13 @@ keypad.addEventListener('contextmenu', e => e.preventDefault());
 const pageHeight = () => window.visualViewport ? window.visualViewport.height : window.innerHeight;
 let tallest = 0, tallestAt = 0;
 function noteHeight() {
-  if (window.innerWidth !== tallestAt) { tallestAt = window.innerWidth; tallest = 0; }
+  if (window.innerWidth !== tallestAt) { tallestAt = window.innerWidth; tallest = 0; seenUp = false; }
   tallest = Math.max(tallest, pageHeight());
+  // With only the phone's keyboard up, closing it the phone's own way (its
+  // back button) puts the Keyboard button back to the start.
+  if (board !== 1) return;
+  if (pageHeight() < tallest - 120) seenUp = true;
+  else if (seenUp) closeBoard();
 }
 noteHeight();
 window.addEventListener('resize', noteHeight);
@@ -1985,23 +1988,29 @@ function togglePhoneKeyboard() {
   softkeys.blur();
   if (!up) softkeys.focus();
 }
-function showKeypad(on) {
+function setBoard(n) {
   keyRelease();
-  latched.clear();
-  keypad.hidden = !on;
-  $('dkbd').classList.toggle('on', on);
-  if (on) drawKeypad();
+  if (!n) latched.clear();
+  board = n;
+  seenUp = false;
+  keypad.hidden = n < 2;
+  $('dkbd').classList.toggle('on', n > 0);
+  $('dkbd').querySelector('span').textContent = n < 2 ? 'Keyboard' : KEY_PAGES[n - 2].name;
+  if (n < 2) showLatched(); else drawKeypad();
   // The picture has more or less room now.
   clearTimeout(fitTimer);
   fitTimer = setTimeout(sendFit, 400);
+}
+function closeBoard() {
+  setBoard(0);
+  softkeys.blur();
 }
 // A session has ended (`close`), or another window of the same PC is about to
 // be shown: nothing stays held or waiting either way.
 function resetKeypad(close) {
   keyRelease();
   latched.clear();
-  if (keypad.hidden) return;
-  if (close) showKeypad(false); else showLatched();
+  if (close && board) setBoard(0); else showLatched();
 }
 
 // ---- phone workspace --------------------------------------------------------------
@@ -2048,10 +2057,15 @@ function setDensity(next) {
 }
 $('dgesture').onclick = nextMode;
 $('dlayout').onclick = () => setLayout(layout === 'fit' ? 'original' : 'fit');
+// Each press moves on: the phone's keyboard, then each page of extra keys
+// with it, then nothing. Pressing must not take the typing away from the
+// phone's keyboard, or it would close between pages.
+$('dkbd').addEventListener('mousedown', e => e.preventDefault());
 $('dkbd').onclick = () => {
-  const on = keypad.hidden;
-  showKeypad(on);
-  if (on) softkeys.focus(); else softkeys.blur();
+  const next = board > KEY_PAGES.length ? 0 : board + 1;
+  if (!next) return closeBoard();
+  setBoard(next);
+  if (next === 1) softkeys.focus();
 };
 $('dright').onclick = () => setRight(!rightArmed);
 $('dmore').onclick = () => openSheet('more');

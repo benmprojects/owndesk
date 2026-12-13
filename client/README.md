@@ -48,15 +48,18 @@ The viewer uses a phone layout on touch screens:
   swaps for a suggestion is corrected on the PC too (Backspaces, then the new
   text). Tapping the picture starts a new run, so the keyboard never goes
   back over text the caret has moved away from.
-- **Extra keys:** the dock's Keyboard button also brings up a strip of the
-  keys a phone's keyboard lacks, in four pages: **Keys** (Esc, Tab, Ctrl, Alt,
-  Shift, Win, Start, Menu, Ins, Del), **Arrows** (with Home, End, PgUp, PgDn),
-  **F1-F12** and **123** (digits and sums). Ctrl, Alt, Shift and Win wait for
-  the next key, from the strip or from the phone's keyboard, so Ctrl then C
-  is Ctrl+C; tap one again to call it off. Arrows, Backspace and Del repeat
-  while held. The button at the end of the strip shows or hides the phone's
-  own keyboard, so the strip can be used alone with more of the picture in
-  view. Win and Start are only there for a whole PC screen.
+- **Extra keys:** each press of the dock's Keyboard button moves on one step:
+  the phone's own keyboard, then that keyboard with a page of the keys it
+  lacks, one page a press, then everything put away. The pages are **Keys**
+  (Esc, Tab, Ctrl, Alt, Shift, Win, Start, Menu, Ins, Del), **Arrows** (with
+  Home, End, PgUp, PgDn), **F1-F12** and **123** (digits and sums), and the
+  button shows the name of the page that is up. Ctrl, Alt, Shift and Win wait
+  for the next key, from the page or from the phone's keyboard, so Ctrl then
+  C is Ctrl+C; tap one again to call it off. Arrows, Backspace and Del repeat
+  while held. Beside the keys, one button shows or hides the phone's own
+  keyboard (the page of keys stays, with more of the picture in view) and
+  another puts everything away at once. Win and Start are only there for a
+  whole PC screen.
 - **Fit to phone** resizes the app on the PC to the phone's shape and puts it
   back afterwards, even after a crash. It leaves a window alone once someone
   at the PC moves it.
