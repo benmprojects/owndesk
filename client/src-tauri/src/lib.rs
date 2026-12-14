@@ -312,6 +312,7 @@ fn device_id() -> Result<String, String> {
 /// Pairs with the host in a pairing link (scanned, pasted or read from an image).
 #[tauri::command]
 async fn pair(link: String, device_name: String) -> Result<HostView, String> {
+    phonehost::lock::guard()?;
     let link = store::parse_link(&link).map_err(err0)?;
     let identity = Identity::load().map_err(err0)?;
     let device_name: String = device_name.chars().filter(|c| !c.is_control()).take(48).collect::<String>().trim().to_string();
@@ -471,12 +472,14 @@ async fn ice_servers(host_id: String) -> Result<Value, String> {
 
 #[tauri::command]
 fn rename_host(host_id: String, name: String) -> Result<(), String> {
+    phonehost::lock::guard()?;
     let name: String = name.chars().filter(|c| !c.is_control()).take(48).collect();
     store::update_host(&host_id, |h| h.name = name.trim().to_string()).map_err(err0)
 }
 
 #[tauri::command]
 fn forget_host(host_id: String) -> Result<(), String> {
+    phonehost::lock::guard()?;
     set_session(&host_id, None);
     store::change_hosts(|hosts| hosts.retain(|h| h.id != host_id)).map_err(err0)
 }
@@ -624,6 +627,12 @@ pub fn run() {
         phonehost::server::phone_state,
         phonehost::server::phone_open_settings,
         phonehost::server::phone_ask_sound,
+        phonehost::server::phone_lock_status,
+        phonehost::server::phone_lock_set,
+        phonehost::server::phone_lock_open,
+        phonehost::server::phone_lock_shut,
+        phonehost::server::phone_lock_remove,
+        phonehost::server::phone_lock_admin,
         update::update_version,
         update::update_check,
         update::update_install
@@ -677,6 +686,12 @@ pub fn run() {
         phonehost::server::phone_state,
         phonehost::server::phone_open_settings,
         phonehost::server::phone_ask_sound,
+        phonehost::server::phone_lock_status,
+        phonehost::server::phone_lock_set,
+        phonehost::server::phone_lock_open,
+        phonehost::server::phone_lock_shut,
+        phonehost::server::phone_lock_remove,
+        phonehost::server::phone_lock_admin,
         update::update_version,
         update::update_check,
         update::update_install

@@ -90,6 +90,25 @@ if (-not $xml.Contains('.OwnDeskAccessibility')) {
 '@
     $xml = $xml.Replace('</application>', "$more    </application>")
 }
+# The company lock's device admin (OwnDeskAdmin.kt): no policies, it only
+# keeps OwnDesk from being uninstalled while the phone is locked by IT.
+if (-not $xml.Contains('.OwnDeskAdmin')) {
+    $admin = @'
+        <receiver
+            android:name=".OwnDeskAdmin"
+            android:exported="true"
+            android:label="OwnDesk company lock"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/owndesk_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
+'@
+    $xml = $xml.Replace('</application>', "$admin    </application>")
+}
 [IO.File]::WriteAllText((Resolve-Path $manifest), $xml)
 
 # Default: an optimised arm64 build for phones (signed with the debug key; see

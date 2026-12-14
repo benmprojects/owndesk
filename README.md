@@ -260,6 +260,36 @@ What you get, and what Android limits:
   from home** on the This phone page). In Tailscale on the phone, leave
   **Block incoming connections** off.
 
+### A phone your organisation owns (Company lock)
+
+For phones an organisation issues to its staff and supports remotely. On the
+phone, IT pairs its own devices and adds the PCs the phone may use, then
+chooses **This phone > Company lock**, ticks what to keep and sets an admin
+PIN. Locked:
+
+- The ticked devices can always see and control the phone, unattended. Every
+  other device is removed, and nothing new can pair.
+- The phone's app keeps only the ticked PCs; adding, renaming and forgetting
+  PCs is off.
+- The host stays on (the notification has no Stop button) and comes back by
+  itself after a restart. Every change on the This phone page, turning it
+  off included, needs the admin PIN, which opens the settings for 5 minutes.
+  After 5 wrong PINs each further try waits, longer each time.
+- OwnDesk becomes a device admin (Android asks once), so Android won't
+  uninstall it until that is switched off in Settings.
+
+What it can't do: without a factory reset an app can't be the phone's device
+owner, so someone holding the phone can still switch off the Accessibility
+service or the device admin and then uninstall OwnDesk. The log records it
+and the phone goes offline for IT. Smooth video still needs a tap on
+Android's screen-sharing prompt each session; the picture at about one frame
+a second, touch and typing need nothing. A full lock, for phones set up from
+new or after a reset (OwnDesk as device owner), is planned.
+
+Tell staff what the lock does before you use it: they can see the
+notification while the phone can be controlled, and the log of every session
+is on the phone.
+
 Details, and how it works, are in
 [client/README.md](client/README.md#this-phone-the-phone-as-a-host).
 

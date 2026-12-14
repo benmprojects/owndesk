@@ -244,6 +244,24 @@ class KeystorePlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    // The company lock's device admin: "on" shows Android's prompt, "off"
+    // lets go of it, "status" says "active" or "inactive".
+    @Command
+    fun deviceAdmin(invoke: Invoke) {
+        val what = invoke.parseArgs(KeystoreData::class.java).data
+        activity.runOnUiThread {
+            try {
+                when (what) {
+                    "on" -> OwnDeskAdmin.ask(activity)
+                    "off" -> OwnDeskAdmin.release(activity)
+                }
+                reply(invoke, if (OwnDeskAdmin.active(activity)) "active" else "inactive")
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "device admin")
+            }
+        }
+    }
+
     // What the This phone page shows about the picture and control.
     @Command
     fun phoneState(invoke: Invoke) {

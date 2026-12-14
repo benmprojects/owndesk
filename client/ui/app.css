@@ -198,3 +198,7 @@ button.on { background:var(--accent-soft); border-color:transparent; color:var(-
 .foot button { font-size:13px; padding:6px 10px; }
 .foot .auto { display:inline-flex; align-items:center; gap:6px; margin:0; color:var(--dim); font-weight:400; cursor:pointer; }
 .foot .auto input { width:16px; height:16px; margin:0; accent-color:var(--accent-fill); }
+
+/* A phone locked by IT (the company lock): no adding, renaming or forgetting PCs. */
+body.companylocked #addbtn, body.companylocked .pcedit, body.companylocked .empty button { display:none; }
+h3.sub { font-size:14px; font-weight:600; margin:16px 0 4px; }

@@ -61,7 +61,8 @@ class OwnDeskAccessibility : AccessibilityService() {
     // app): bring the phone host back if it was on, without anyone opening
     // OwnDesk. The app opens in the background and goes straight back.
     main.postDelayed({
-      val on = java.io.File(dataDir, "host/enabled").exists()
+      // On, or locked by IT (which keeps it on).
+      val on = java.io.File(dataDir, "host/enabled").exists() || OwnDeskAdmin.locked(this)
       if (on && !MainActivity.alive) {
         try {
           startActivity(

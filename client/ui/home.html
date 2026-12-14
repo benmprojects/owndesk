@@ -181,10 +181,11 @@ async function render() {
       const n = prompt('Name for this PC:', h.name);
       if (n && n.trim()) { await invoke('rename_host', { hostId: h.id, name: n }); render(); }
     } });
-    const forget = Object.assign(document.createElement('button'), { className: 'ghost icon', title: 'Forget this PC', innerHTML: ico('trash'), onclick: async () => {
+    const forget = Object.assign(document.createElement('button'), { className: 'ghost icon pcedit', title: 'Forget this PC', innerHTML: ico('trash'), onclick: async () => {
       if (!confirm(`Forget ${h.name}? You will need its QR code to pair again. (To stop this device connecting at all, also remove it on the PC with "owndesk revoke".)`)) return;
       await invoke('forget_host', { hostId: h.id }); render();
     } });
+    rename.classList.add('pcedit');
     rename.setAttribute('aria-label', 'Rename'); forget.setAttribute('aria-label', 'Forget this PC');
     actions.append(go);
     // Locking is part of controlling: a view-only pairing can't ask for it.
@@ -395,8 +396,10 @@ if (phone || computer) {
   $('phonecard').onclick = () => { location.href = 'phone.html'; };
   $('phonecard').onkeydown = e => { if (e.key === 'Enter') location.href = 'phone.html'; };
   invoke('phone_host_status').then(s => {
+    // Locked by IT: no adding, renaming or forgetting PCs here.
+    if (s.locked && !s.open) document.body.classList.add('companylocked');
     $('phonesub').textContent = s.running
-      ? `On · ${s.devices === 1 ? '1 paired device' : `${s.devices} paired devices`}`
+      ? `${s.locked ? 'Locked by IT' : 'On'} · ${s.devices === 1 ? '1 paired device' : `${s.devices} paired devices`}`
       : computer ? 'Off. Open to set it up.' : 'Off. Tap to set it up.';
   }).catch(() => {});
 }

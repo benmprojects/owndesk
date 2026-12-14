@@ -81,6 +81,9 @@ class HostService : Service() {
       )
       val builder = Notification.Builder(context, CHANNEL)
       if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_DEFERRED)
+      // Locked by IT (the company lock): the host stays on, so no Stop button.
+      val locked = OwnDeskAdmin.locked(context)
+      if (!locked) builder.addAction(Notification.Action.Builder(null, "Stop", stop).build())
       return builder
         .setSmallIcon(R.drawable.ic_stat_owndesk)
         .setContentTitle("OwnDesk: this phone can be controlled")
@@ -90,7 +93,6 @@ class HostService : Service() {
         .setOngoing(true)
         .setCategory(Notification.CATEGORY_SERVICE)
         .setVisibility(Notification.VISIBILITY_SECRET) // not on the lock screen
-        .addAction(Notification.Action.Builder(null, "Stop", stop).build())
         .build()
     }
   }
@@ -118,6 +120,7 @@ class HostService : Service() {
   }
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (intent?.action == STOP && OwnDeskAdmin.locked(this)) return START_NOT_STICKY
     if (intent?.action == STOP) {
       try { nativeStop() } catch (_: Throwable) {}
       running = false

@@ -128,6 +128,14 @@ pub fn install_apk(path: &str) -> Result<String> {
     ask("installApk", path.to_string())
 }
 
+/// The company lock's device admin: "on" (shows Android's prompt to make
+/// OwnDesk a device admin), "off" (lets go of it) or "status" ("active" or
+/// "inactive"). An active device admin can't be uninstalled until it is
+/// switched off in Settings.
+pub fn device_admin(what: &str) -> Result<String> {
+    ask("deviceAdmin", what.to_string())
+}
+
 /// Android's API level (30 is Android 11).
 pub fn sdk() -> Result<u32> {
     ask("sdk", String::new())?.trim().parse().map_err(|_| anyhow!("unknown Android version"))

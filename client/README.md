@@ -283,6 +283,26 @@ screen sharing), `Projection.kt` (the screen-sharing prompt and the wake and
 unlock screen), `AudioCapture.kt` (Opus), `Files.kt` and `Bridge.kt`, a
 token-protected local connection to the Rust side for video, sound and input.
 
+### Company lock
+
+`src-tauri/src/phonehost/lock.rs`. Locking keeps the chosen paired devices
+(given control and unattended access) and saved PCs, removes the rest and any
+pending pairing code, and writes `host/lock.json` (the PIN as PBKDF2-SHA256,
+210,000 rounds, with its own salt) and an empty `host/locked` marker the
+Android side reads. While locked, every command that changes the host or the
+saved PCs (`phone_host_stop`, `_pair`, `_revoke`, `_set`, `_rename`,
+`_visible`, the rendezvous commands, `pair`, `rename_host`, `forget_host`)
+is refused unless the PIN opened the settings in the last 5 minutes
+(`phone_lock_open`). Five wrong PINs, then a wait that doubles each time
+from a minute. `phone_lock_remove` takes the PIN too.
+
+On Android: `OwnDeskAdmin.kt` is a device admin with no policies (an active
+admin can't be uninstalled until switched off), and leaves `host/admin-off`
+if it is switched off, which goes into the log at the next start. The
+notification has no Stop button while `host/locked` exists, and the
+Accessibility service brings the app back after a restart as it does for a
+host that was on.
+
 ## Security
 
 - **Device key.** On first run this device makes an Ed25519 key pair. The

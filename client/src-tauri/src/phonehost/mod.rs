@@ -50,6 +50,8 @@ pub mod consent;
 #[cfg(target_os = "linux")]
 pub mod linuxside;
 pub mod server;
+/// The company lock: IT's settings, behind an admin PIN.
+pub mod lock;
 pub mod session;
 pub mod transfer;
 

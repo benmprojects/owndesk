@@ -222,7 +222,8 @@ fn service_text() -> String {
 /// App start: if the host was on, turn it back on (off the UI thread: it
 /// talks to the Android side, which answers on the UI thread).
 pub fn start_if_enabled() {
-    if host_dir().join("enabled").exists() {
+    super::lock::note_tampering();
+    if host_dir().join("enabled").exists() || super::lock::locked() {
         tauri::async_runtime::spawn_blocking(|| {
             if let Err(e) = start() {
                 *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
@@ -238,6 +239,11 @@ pub extern "C" fn Java_io_github_benmprojects_owndesk_HostService_nativeStop(
     _env: *mut std::ffi::c_void,
     _class: *mut std::ffi::c_void,
 ) {
+    // Locked by IT: the host stays on (the button is hidden then, but an old
+    // notification may still show it).
+    if super::lock::locked() {
+        return;
+    }
     stop(true);
 }
 
@@ -323,7 +329,72 @@ fn status() -> Value {
         "visible": super::discovery::visible(),
         "problem": PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         "android": cfg!(target_os = "android"),
+        "locked": super::lock::locked(),
+        "open": super::lock::open(),
     })
+}
+
+// ── the company lock ────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn phone_lock_status() -> Value {
+    setup();
+    super::lock::status()
+}
+
+/// Locks this phone for `devices` (by id; they get control and unattended
+/// access) and the saved PCs `hosts`, behind `pin`. Turns the host on, and on
+/// Android asks to make OwnDesk a device admin (Android's own prompt).
+#[tauri::command]
+pub async fn phone_lock_set(pin: String, devices: Vec<String>, hosts: Vec<String>) -> Result<Value, String> {
+    setup();
+    tauri::async_runtime::spawn_blocking(move || {
+        super::lock::set(&pin, &devices, &hosts)?;
+        start()?;
+        #[cfg(target_os = "android")]
+        let _ = crate::keystore::host_service(true, &service_text());
+        #[cfg(target_os = "android")]
+        let _ = crate::keystore::device_admin("on");
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(err)??;
+    Ok(super::lock::status())
+}
+
+/// Opens the settings for a few minutes with the PIN.
+#[tauri::command]
+pub async fn phone_lock_open(pin: String) -> Result<Value, String> {
+    setup();
+    tauri::async_runtime::spawn_blocking(move || super::lock::unlock_for_a_while(&pin)).await.map_err(err)??;
+    Ok(super::lock::status())
+}
+
+#[tauri::command]
+pub async fn phone_lock_shut() -> Value {
+    super::lock::shut();
+    super::lock::status()
+}
+
+/// Removes the lock with the PIN, and lets go of the device admin (so
+/// OwnDesk can be uninstalled again).
+#[tauri::command]
+pub async fn phone_lock_remove(pin: String) -> Result<Value, String> {
+    setup();
+    tauri::async_runtime::spawn_blocking(move || super::lock::remove(&pin)).await.map_err(err)??;
+    #[cfg(target_os = "android")]
+    let _ = crate::keystore::device_admin("off");
+    #[cfg(target_os = "android")]
+    let _ = crate::keystore::host_service(running(), &service_text());
+    Ok(super::lock::status())
+}
+
+/// Asks again to make OwnDesk a device admin (if it was switched off).
+#[tauri::command]
+pub async fn phone_lock_admin() -> Result<Value, String> {
+    #[cfg(target_os = "android")]
+    crate::keystore::device_admin("on").map_err(err)?;
+    Ok(super::lock::status())
 }
 
 #[tauri::command]
@@ -333,9 +404,10 @@ pub async fn phone_host_start() -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn phone_host_stop() -> Value {
+pub async fn phone_host_stop() -> Result<Value, String> {
+    super::lock::guard()?;
     stop(false);
-    status()
+    Ok(status())
 }
 
 #[derive(Deserialize)]
@@ -350,6 +422,7 @@ pub struct PairOptions {
 /// A one-time pairing code, as a link and a QR code (SVG).
 #[tauri::command]
 pub async fn phone_host_pair(options: PairOptions) -> Result<Value, String> {
+    super::lock::guard()?;
     start()?;
     let perms = store::Perms {
         control: options.control,
@@ -423,6 +496,7 @@ pub async fn phone_rendezvous() -> Value {
 /// Uses a rendezvous server typed in by hand.
 #[tauri::command]
 pub async fn phone_rendezvous_set(url: String, key: String) -> Result<Value, String> {
+    super::lock::guard()?;
     setup();
     let server = rendezvous::save(&url, &key).map_err(err)?;
     audit::record(Event::Changed, &format!("rendezvous server set to {}", server.url));
@@ -432,6 +506,7 @@ pub async fn phone_rendezvous_set(url: String, key: String) -> Result<Value, Str
 /// Uses the same rendezvous server as a PC this phone is paired with.
 #[tauri::command]
 pub async fn phone_rendezvous_use(host_id: String) -> Result<Value, String> {
+    super::lock::guard()?;
     setup();
     let server = crate::store::find_host(&host_id).map_err(err)?.rendezvous.ok_or("That PC has no rendezvous server.")?;
     let saved = rendezvous::save(&server.url, &server.key().map_err(err)?).map_err(err)?;
@@ -441,6 +516,7 @@ pub async fn phone_rendezvous_use(host_id: String) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn phone_rendezvous_off() -> Result<Value, String> {
+    super::lock::guard()?;
     setup();
     rendezvous::clear().map_err(err)?;
     audit::record(Event::Changed, "rendezvous server removed");
@@ -459,6 +535,7 @@ fn devices_json() -> Value {
 
 #[tauri::command]
 pub async fn phone_host_revoke(id: String) -> Result<Value, String> {
+    super::lock::guard()?;
     setup();
     let device = store::update_devices(|devices| {
         let device = store::lookup(devices, &id)?.clone();
@@ -477,6 +554,10 @@ pub async fn phone_host_revoke(id: String) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn phone_host_set(id: String, perms: store::Perms) -> Result<Value, String> {
+    super::lock::guard()?;
+    // A locked phone's devices keep control and unattended access: that is
+    // what it is locked for.
+    let perms = if super::lock::locked() { store::Perms { control: true, unattended: true, ..perms } } else { perms };
     setup();
     let (name, device_id, before) = store::update_devices(|devices| {
         let device = store::lookup(devices, &id)?;
@@ -492,6 +573,7 @@ pub async fn phone_host_set(id: String, perms: store::Perms) -> Result<Value, St
 /// Whether devices searching the local network find this phone.
 #[tauri::command]
 pub async fn phone_host_visible(on: bool) -> Result<Value, String> {
+    super::lock::guard()?;
     setup();
     super::discovery::set_visible(on).map_err(err)?;
     audit::record(Event::Changed, if on { super::named!("this ", " now answers devices searching the network") } else { super::named!("this ", " no longer answers devices searching the network") });
@@ -500,6 +582,7 @@ pub async fn phone_host_visible(on: bool) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn phone_host_rename(name: String) -> Result<Value, String> {
+    super::lock::guard()?;
     setup();
     let name = store::clean_name(&name);
     store::write_atomic(&host_dir().join("host-name.txt"), name.as_bytes()).map_err(err)?;

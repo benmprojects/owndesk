@@ -11,6 +11,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
   <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 17.5h2"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
   <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4M8 20h8"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v8M7 6.5a7.5 7.5 0 1 0 10 0"/></symbol>
   <symbol id="i-qr" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2M20 14v.01M14 20h.01M17 17v3h3"/></symbol>
@@ -153,6 +154,42 @@
     <div id="devices"></div>
   </section>
 
+  <section class="card section" id="lock">
+    <h2>Company lock</h2>
+    <div id="lockoff">
+      <p class="lead">For a phone your organisation owns: IT pairs its own devices and adds the PCs this phone may use, then locks it.
+        Locked, the devices ticked below can always see and control this phone without anyone here (unattended), the phone's app
+        only offers the PCs ticked below, and every change, turning it off included, needs the admin PIN. Everything not ticked is removed.</p>
+      <div class="note">Without a factory reset Android still lets someone holding the phone switch off OwnDesk's Accessibility service or
+        its device admin, and then uninstall it. Each of those shows in the log here, and the phone drops offline for IT.</div>
+      <h3 class="sub">Devices that may control this phone</h3>
+      <div class="opts" id="lockdevices"></div>
+      <h3 class="sub">PCs this phone's app may use</h3>
+      <div class="opts" id="lockhosts"></div>
+      <div class="row"><input id="lockpin" type="password" inputmode="numeric" autocomplete="new-password" placeholder="Admin PIN (6 or more)" aria-label="Admin PIN"></div>
+      <div class="row"><input id="lockpin2" type="password" inputmode="numeric" autocomplete="new-password" placeholder="The PIN again" aria-label="The admin PIN again"></div>
+      <button id="lockset" class="primary"><svg class="i"><use href="#i-lock"/></svg>Lock this phone</button>
+    </div>
+    <div id="lockon" hidden>
+      <div class="check">
+        <svg class="i"><use href="#i-lock"/></svg>
+        <div class="grow"><b id="locktitle">Locked by your IT team</b><span id="locktext"></span></div>
+      </div>
+      <div class="check" id="adminrow">
+        <svg class="i"><use href="#i-shield"/></svg>
+        <div class="grow"><b>Uninstall protection</b><span id="admintext"></span></div>
+        <button id="adminask" hidden>Turn on</button>
+      </div>
+      <div class="row"><input id="unlockpin" type="password" inputmode="numeric" autocomplete="off" placeholder="Admin PIN" aria-label="Admin PIN"></div>
+      <div class="row">
+        <button id="lockopen" class="primary">Unlock settings for 5 minutes</button>
+        <button id="lockshut" class="ghost" hidden>Lock settings again</button>
+        <button id="lockremove" class="ghost">Remove the lock</button>
+      </div>
+    </div>
+    <div id="lockmsg" class="bad"></div>
+  </section>
+
   <section class="card section">
     <h2>Recent activity</h2>
     <ul class="log" id="log"></ul>
@@ -278,6 +315,7 @@ async function refresh() {
   refreshAway();
   showDevices(await invoke('phone_host_devices'));
   showLog(await invoke('phone_host_log'));
+  await showLock();
   // A computer has none of Android's permissions to grant.
   if (computer) { $('setup').hidden = true; $('oncomputer').hidden = false; return; }
   const battery = await invoke('phone_battery_status').catch(() => 'unknown');
@@ -324,6 +362,82 @@ $('rename').onclick = async () => {
   if (n && n.trim()) { showStatus(await invoke('phone_host_rename', { name: n })); }
 };
 $('battery').onclick = async () => { await invoke('phone_battery_ask'); setTimeout(refresh, 1500); };
+
+// ── the company lock ───────────────────────────────────────────────────
+// See phonehost/lock.rs. A computer (Linux) doesn't offer it yet.
+const lockSay = (text, kind = 'bad') => { $('lockmsg').textContent = text; $('lockmsg').className = kind; };
+let lockState = null;
+function tick(box, id, label, detail, checked) {
+  const row = document.createElement('label');
+  row.className = 'opt';
+  row.innerHTML = `<input type="checkbox" autocomplete="off"><div><b></b><span></span></div>`;
+  row.querySelector('input').value = id;
+  row.querySelector('input').checked = checked;
+  row.querySelector('b').textContent = label;
+  row.querySelector('span').textContent = detail;
+  box.append(row);
+}
+async function showLock() {
+  if (computer) { $('lock').hidden = true; return; }
+  const l = lockState = await invoke('phone_lock_status').catch(() => null);
+  if (!l) return;
+  $('lockoff').hidden = l.locked;
+  $('lockon').hidden = !l.locked;
+  // While locked and shut, the page's other changes would only be refused.
+  const shut = l.locked && !l.openFor;
+  for (const id of ['toggle', 'rename', 'pair', 'visbtn', 'rvoff', 'rvmanual', 'rvsave']) { const b = $(id); if (b) b.disabled = shut; }
+  for (const b of document.querySelectorAll('#devices button, #rvoffers button')) b.disabled = shut;
+  if (l.locked) {
+    const when = new Date(l.since * 1000).toLocaleDateString('en-AU');
+    $('locktext').textContent = l.openFor
+      ? `Settings unlocked for ${Math.ceil(l.openFor / 60)} more minute(s). ${l.devices.length} device(s) may control this phone; its app keeps ${l.hosts.length} PC(s).`
+      : `Since ${when}. ${l.devices.length} device(s) may control this phone without anyone here; its app keeps ${l.hosts.length} PC(s). Changes need the admin PIN.`;
+    $('lockopen').hidden = !!l.openFor;
+    $('lockshut').hidden = !l.openFor;
+    $('admintext').textContent = l.admin === 'active'
+      ? 'On: Android won’t uninstall OwnDesk until this is switched off in Settings.'
+      : 'Off: OwnDesk can be uninstalled. Turn it on and accept Android’s prompt.';
+    $('admintext').className = l.admin === 'active' ? '' : 'warn';
+    $('adminask').hidden = l.admin === 'active';
+    return;
+  }
+  const devices = await invoke('phone_host_devices').catch(() => []);
+  const hosts = await invoke('list_hosts').catch(() => []);
+  $('lockdevices').textContent = '';
+  $('lockhosts').textContent = '';
+  if (!devices.length) $('lockdevices').innerHTML = '<p class="muted">Pair IT’s devices first (Pair a device, above).</p>';
+  for (const d of devices) tick($('lockdevices'), d.id, d.name, 'Gets control and unattended access.', true);
+  if (!hosts.length) $('lockhosts').innerHTML = '<p class="muted">None: the app will have no PCs to connect to.</p>';
+  for (const h of hosts) tick($('lockhosts'), h.id, h.name, 'Kept in the app’s list.', true);
+}
+const ticked = box => [...$(box).querySelectorAll('input:checked')].map(i => i.value);
+$('lockset').onclick = async () => {
+  lockSay('');
+  const pin = $('lockpin').value;
+  if (pin !== $('lockpin2').value) return lockSay('The two PINs are not the same.');
+  const devices = ticked('lockdevices'), hosts = ticked('lockhosts');
+  const drop = $('lockdevices').querySelectorAll('input:not(:checked)').length + $('lockhosts').querySelectorAll('input:not(:checked)').length;
+  if (!confirm(`Lock this phone for ${devices.length} device(s) and ${hosts.length} PC(s)?${drop ? ` ${drop} unticked item(s) will be removed.` : ''} Keep the PIN somewhere safe: it is the only way to change or remove the lock.`)) return;
+  try {
+    await invoke('phone_lock_set', { pin, devices, hosts });
+    $('lockpin').value = $('lockpin2').value = '';
+    lockSay('Locked. Accept Android’s device admin prompt if it shows.', 'good');
+    refresh();
+  } catch (e) { lockSay(why(e)); }
+};
+$('lockopen').onclick = async () => {
+  lockSay('');
+  try { await invoke('phone_lock_open', { pin: $('unlockpin').value }); $('unlockpin').value = ''; refresh(); } catch (e) { lockSay(why(e)); }
+};
+$('lockshut').onclick = async () => { await invoke('phone_lock_shut'); refresh(); };
+$('lockremove').onclick = async () => {
+  lockSay('');
+  if (!confirm('Remove the company lock? The phone keeps its pairings, but anyone holding it can change them and uninstall OwnDesk again.')) return;
+  try { await invoke('phone_lock_remove', { pin: $('unlockpin').value }); $('unlockpin').value = ''; lockSay('The lock is removed.', 'good'); refresh(); } catch (e) { lockSay(why(e)); }
+};
+$('adminask').onclick = async () => { await invoke('phone_lock_admin').catch(e => lockSay(why(e))); setTimeout(refresh, 1500); };
+// The settings close again by themselves: keep the page honest about it.
+setInterval(() => { if (lockState?.openFor) showLock(); }, 30000);
 
 // ── pairing ──────────────────────────────────────────────────────────────────
 let countdown = 0;

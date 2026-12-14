@@ -75,5 +75,16 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />    </application>
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />            <receiver
+            android:name=".OwnDeskAdmin"
+            android:exported="true"
+            android:label="OwnDesk company lock"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/owndesk_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>    </application>
 </manifest>
