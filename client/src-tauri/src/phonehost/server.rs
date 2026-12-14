@@ -44,6 +44,11 @@ fn phone_name() -> String {
                     return name.trim().to_string();
                 }
             }
+            // Linux: the computer's own name.
+            #[cfg(target_os = "linux")]
+            if let Some(name) = std::fs::read_to_string("/proc/sys/kernel/hostname").ok().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+                return name;
+            }
             std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Android phone".into())
         })
         .clone()
@@ -110,7 +115,11 @@ async fn page() -> Html<&'static str> {
 }
 
 async fn windows(_device: auth::Authed) -> Response {
-    axum::Json(json!([{ "kind": "screen", "id": 1, "title": "Phone screen", "process": store::host_name() }])).into_response()
+    // A viewer opens a host's only entry straight away when it is called
+    // "Phone screen", and shows a phone's controls for it; a computer's is
+    // an ordinary screen.
+    let title = if cfg!(target_os = "linux") { "Screen" } else { "Phone screen" };
+    axum::Json(json!([{ "kind": "screen", "id": 1, "title": title, "process": store::host_name() }])).into_response()
 }
 
 #[derive(Deserialize)]
@@ -140,6 +149,9 @@ fn start() -> Result<(), String> {
     if crate::keystore::sdk().unwrap_or(0) < 30 {
         return Err("This phone needs Android 11 or later to be controlled.".into());
     }
+    // A screen OwnDesk can show and work: X11, for now.
+    #[cfg(target_os = "linux")]
+    super::linuxside::usable()?;
     setup();
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     if running.as_ref().is_some_and(|h| !h.inner().is_finished()) {
@@ -168,7 +180,7 @@ fn start() -> Result<(), String> {
         }
     }));
     let _ = store::write_atomic(&host_dir().join("enabled"), b"on");
-    audit::record(Event::Changed, "this phone's host was turned on");
+    audit::record(Event::Changed, super::named!("this ", "'s host was turned on"));
     #[cfg(target_os = "android")]
     let _ = crate::keystore::host_service(true, &service_text());
     Ok(())
@@ -183,7 +195,7 @@ fn stop(from_service: bool) {
     super::session::end_all();
     let _ = std::fs::remove_file(host_dir().join("enabled"));
     if crate::store::dir().exists() {
-        audit::record(Event::Changed, "this phone's host was turned off");
+        audit::record(Event::Changed, super::named!("this ", "'s host was turned off"));
     }
     #[cfg(target_os = "android")]
     if !from_service {
@@ -351,7 +363,12 @@ pub async fn phone_host_pair(options: PairOptions) -> Result<Value, String> {
     let fingerprint = tls::fingerprint().map_err(err)?;
     let addresses = addresses();
     let Some(first) = addresses.first() else {
-        return Err("This phone has no Wi-Fi or Tailscale address. Connect it to Wi-Fi (or turn Tailscale on) and try again.".into());
+        return Err(if cfg!(target_os = "linux") {
+            "This computer has no network or Tailscale address. Connect it to a network (or turn Tailscale on) and try again."
+        } else {
+            "This phone has no Wi-Fi or Tailscale address. Connect it to Wi-Fi (or turn Tailscale on) and try again."
+        }
+        .into());
     };
     let mut url = format!(
         "https://{first}:{}/#pair={code}&fp={fingerprint}&host={}",
@@ -449,7 +466,7 @@ pub async fn phone_host_revoke(id: String) -> Result<Value, String> {
         Ok(device)
     })
     .map_err(err)?;
-    super::session::end_device(&device.id, "This device was removed on the phone.");
+    super::session::end_device(&device.id, super::named!("This device was removed on the ", "."));
     audit::record(Event::Revoked, &format!("removed \"{}\" ({})", device.name, device.id));
     #[cfg(target_os = "android")]
     if running() {
@@ -477,7 +494,7 @@ pub async fn phone_host_set(id: String, perms: store::Perms) -> Result<Value, St
 pub async fn phone_host_visible(on: bool) -> Result<Value, String> {
     setup();
     super::discovery::set_visible(on).map_err(err)?;
-    audit::record(Event::Changed, if on { "this phone now answers devices searching the network" } else { "this phone no longer answers devices searching the network" });
+    audit::record(Event::Changed, if on { super::named!("this ", " now answers devices searching the network") } else { super::named!("this ", " no longer answers devices searching the network") });
     Ok(status())
 }
 

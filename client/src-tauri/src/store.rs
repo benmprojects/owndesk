@@ -1,12 +1,14 @@
 //! This device's identity and the hosts it is paired with, in
-//! `%APPDATA%\owndesk-client`.
+//! `%APPDATA%\owndesk-client` (Linux: `~/.local/share/owndesk-client`).
 //!
 //! * `identity.bin`: the Ed25519 private key (PKCS#8), encrypted with DPAPI
 //!   for the signed-in Windows user, or on Android with an AES key that never
 //!   leaves the Android Keystore. One key for every host; each host knows
 //!   this device by the first 8 bytes of SHA-256(public key).
 //!
-//! On Android the folder is the app's private data folder.
+//! On Android the folder is the app's private data folder. On Linux there is
+//! no keyring every desktop has, so the key is kept the way SSH keeps its
+//! own: a file only this user can read, in a folder only this user can open.
 //! * `hosts.json`: paired hosts, keyed by certificate fingerprint.
 
 use std::path::PathBuf;
@@ -31,10 +33,32 @@ pub fn dir() -> PathBuf {
     } else if let Some(dir) = DIR.get() {
         dir.clone()
     } else {
-        PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("owndesk-client")
+        default_dir()
     };
     let _ = std::fs::create_dir_all(&base);
+    // Linux: the key in here is protected by who may open the folder.
+    #[cfg(all(unix, not(target_os = "android")))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700));
+    }
     base
+}
+
+#[cfg(not(all(unix, not(target_os = "android"))))]
+fn default_dir() -> PathBuf {
+    PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("owndesk-client")
+}
+
+/// `$XDG_DATA_HOME/owndesk-client`, which is `~/.local/share/owndesk-client`
+/// unless the person has moved it.
+#[cfg(all(unix, not(target_os = "android")))]
+fn default_dir() -> PathBuf {
+    let base = match std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| ".".into())).join(".local").join("share"),
+    };
+    base.join("owndesk-client")
 }
 
 pub fn b64(bytes: &[u8]) -> String {
@@ -50,22 +74,41 @@ fn write_atomic(path: &PathBuf, bytes: &[u8]) -> Result<()> {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!("tmp-{}-{n}", std::process::id()));
-    let written = std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path));
+    let written = write_private(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     Ok(written?)
 }
 
+#[cfg(not(unix))]
+fn write_private(path: &PathBuf, bytes: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, bytes)
+}
+
+/// A file only this user can read or change, from the moment it exists.
+#[cfg(unix)]
+fn write_private(path: &PathBuf, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    file.write_all(bytes)
+}
+
 // ── key protection ──────────────────────────────────────────────────────────
 
 /// Seals the device key for storage (DPAPI on Windows, Keystore on Android).
+/// On Linux the file's own permissions are the protection (see the top of
+/// this file), and the bytes are kept as they are behind a one-byte mark, so
+/// a later version can seal them and still read these.
 pub(crate) fn protect(data: &[u8]) -> Result<Vec<u8>> {
     #[cfg(windows)]
     return dpapi(data, true);
     #[cfg(target_os = "android")]
     return crate::keystore::wrap(data);
-    #[cfg(not(any(windows, target_os = "android")))]
+    #[cfg(all(unix, not(target_os = "android")))]
+    return Ok([&[PLAIN][..], data].concat());
+    #[cfg(not(any(windows, unix)))]
     return Err(anyhow!("no key protection on this platform: {}", data.len()));
 }
 
@@ -74,9 +117,18 @@ pub(crate) fn unprotect(data: &[u8]) -> Result<Vec<u8>> {
     return dpapi(data, false);
     #[cfg(target_os = "android")]
     return crate::keystore::unwrap(data);
-    #[cfg(not(any(windows, target_os = "android")))]
+    #[cfg(all(unix, not(target_os = "android")))]
+    return match data.split_first() {
+        Some((&PLAIN, rest)) => Ok(rest.to_vec()),
+        _ => Err(anyhow!("the saved key is in a form this version does not know")),
+    };
+    #[cfg(not(any(windows, unix)))]
     return Err(anyhow!("no key protection on this platform: {}", data.len()));
 }
+
+/// Linux: the first byte of a key kept as it is.
+#[cfg(all(unix, not(target_os = "android")))]
+const PLAIN: u8 = 1;
 
 #[cfg(windows)]
 fn dpapi(data: &[u8], seal: bool) -> Result<Vec<u8>> {

@@ -73,7 +73,7 @@ pub struct Found {
     /// Where the answer came from.
     pub address: String,
     pub port: u16,
-    /// "windows" or "android".
+    /// "windows", "android" or "linux".
     pub os: String,
     pub version: String,
 }
@@ -237,7 +237,11 @@ fn read_answer(packet: &[u8], from: SocketAddr, nonce: &str) -> Option<Found> {
         fingerprint: answer.fingerprint,
         address: address.to_string(),
         port: answer.port,
-        os: if answer.os == "android" { "android".into() } else { "windows".into() },
+        os: match answer.os.as_str() {
+            "android" => "android".into(),
+            "linux" => "linux".into(),
+            _ => "windows".into(),
+        },
         version,
     })
 }
@@ -419,6 +423,7 @@ mod tests {
         assert_eq!(with(&|a| a.name = " \t ".into()).unwrap().name, "OwnDesk host");
         assert_eq!(with(&|a| a.os = "plan9".into()).unwrap().os, "windows");
         assert_eq!(with(&|a| a.os = "android".into()).unwrap().os, "android");
+        assert_eq!(with(&|a| a.os = "linux".into()).unwrap().os, "linux");
     }
 
     #[tokio::test]

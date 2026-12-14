@@ -27,13 +27,33 @@ pub mod store;
 #[path = "../../../../src/tls.rs"]
 pub mod tls;
 
+/// The app, for the parts of this computer's host that show something
+/// (Linux: the Allow or Deny dialog). Set once, when the app starts.
+#[cfg(target_os = "linux")]
+pub static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+/// What this host is, in what it says to people: a phone, or on Linux a computer.
+pub const WHAT: &str = if cfg!(target_os = "linux") { "computer" } else { "phone" };
+
+/// A fixed message that names this host: `named!("This ", " is busy.")` is
+/// "This phone is busy.", or on Linux "This computer is busy.".
+macro_rules! named {
+    ($before:literal, $after:literal) => {
+        if cfg!(target_os = "linux") { concat!($before, "computer", $after) } else { concat!($before, "phone", $after) }
+    };
+}
+pub(crate) use named;
+
 pub mod bridge;
 pub mod consent;
+/// This computer's own side on Linux, where a phone has its Android side.
+#[cfg(target_os = "linux")]
+pub mod linuxside;
 pub mod server;
 pub mod session;
 pub mod transfer;
 
-#[cfg_attr(not(mobile), allow(unused_imports))]
+#[cfg_attr(not(any(mobile, target_os = "linux")), allow(unused_imports))]
 pub use server::start_if_enabled;
 
 /// The PC host streams app windows through a helper process; a phone has none.

@@ -149,7 +149,7 @@ pub fn end_device(device_id: &str, why: &'static str) {
 
 /// Ends every session (the host was turned off).
 pub fn end_all() {
-    end_where(|_| true, "This phone stopped letting devices connect.");
+    end_where(|_| true, super::named!("This ", " stopped letting devices connect."));
 }
 
 struct Handler {
@@ -204,12 +204,12 @@ impl PeerConnectionEventHandler for Handler {
                 runtime().spawn(Box::pin(async move {
                     tokio::time::sleep(PAUSE_ALLOWED).await;
                     if changes.load(SeqCst) == change {
-                        let _ = done.try_send("The connection to the phone was lost.");
+                        let _ = done.try_send(super::named!("The connection to the ", " was lost."));
                     }
                 }));
             }
             RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => {
-                let _ = self.done.try_send("The connection to the phone ended.");
+                let _ = self.done.try_send(super::named!("The connection to the ", " ended."));
             }
             _ => {}
         }
@@ -397,7 +397,7 @@ pub async fn create(
 
     // One device at a time; the same device opening it again replaces its
     // earlier session.
-    end_where(|_| true, "Another device connected to this phone.");
+    end_where(|_| true, super::named!("Another device connected to this ", "."));
     active().push(Active { done: done_tx.clone(), device_id: owner.device_id.clone() });
 
     tokio::spawn(async move {
@@ -416,7 +416,7 @@ pub async fn create(
             }
             audit::record(
                 Event::SessionStarted,
-                &format!("\"{}\" ({}) is {} this phone", owner.name, owner.device_id, if owner.control { "controlling" } else { "viewing" }),
+                &format!("\"{}\" ({}) is {} this {}", owner.name, owner.device_id, if owner.control { "controlling" } else { "viewing" }, super::WHAT),
             );
             let payload_type = sender
                 .get_parameters()
@@ -494,9 +494,9 @@ pub async fn create(
                         let smooth = state["mode"] == "smooth";
                         let notice = json!({
                             "t": "info",
-                            "encoder": "the phone's hardware encoder",
+                            "encoder": if cfg!(target_os = "linux") { "OpenH264 (processor)" } else { "the phone's hardware encoder" },
                             "sent_fps": (f64::from(frames_sent) / seconds * 10.0).round() / 10.0,
-                            "target_fps": if smooth { 30 } else { 1 },
+                            "target_fps": if smooth || cfg!(target_os = "linux") { 30 } else { 1 },
                             "target_kbps": 6000,
                             "sound": sound_on,
                             "phone": state["mode"],
@@ -532,7 +532,7 @@ pub async fn create(
         }
         .await;
         if let Err(e) = outcome {
-            eprintln!("phone session ended: {e:#}");
+            eprintln!("session ended: {e:#}");
         }
         audit::record(Event::SessionEnded, &format!("\"{}\" ({})", owner.name, owner.device_id));
         active().retain(|a| !a.done.same_channel(&mine));

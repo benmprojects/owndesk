@@ -23,7 +23,6 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 ring = "0.17"
 base64 = "0.22"
 rqrr = "0.9"
-png = "0.18"
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2"
 # The phone host (phonehost/): the PC host's pairing, sign-in and TLS code.
@@ -46,11 +45,30 @@ webpki-roots = "1.0.12"
 futures-util = "0.3.34"
 
 [target.'cfg(windows)'.dependencies]
+# Pictures on the Windows clipboard (src/clipwin.rs).
+png = "0.18"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging", "Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_EventLog", "Win32_System_Threading", "Win32_System_Registry", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_NetworkManagement_Ndis"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# This computer as a host (phonehost/linuxside.rs): its X11 screen and input,
+# and the picture as H.264, with the encoder the PC host falls back to.
+x11rb = { version = "0.13", features = ["xtest", "xfixes"] }
+openh264 = "0.9"
+# Copied text, to and from the device being controlled.
+tauri-plugin-clipboard-manager = "2"
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-barcode-scanner = "2"
 tauri-plugin-clipboard-manager = "2"
+
+# Test builds still have to keep up with 30 pictures a second where this app is
+# the host (Linux): the colour conversion and the encoder are far too slow
+# unoptimised. (As in the PC host's Cargo.toml.)
+[profile.dev]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

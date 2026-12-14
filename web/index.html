@@ -840,6 +840,200 @@ async function openAppWindow(w) {
   } catch (err) { msg.textContent = String(err).replace(/^\d+ /, ''); }
 }
 
+// ---- a peer made by the app ---------------------------------------------------------
+// The web view a Linux app gets has no RTCPeerConnection, though it can
+// decode H.264 and Opus when it is handed them. There the app makes the
+// connection itself (client/src-tauri/src/nativertc.rs) and passes on the
+// pictures and the sound; this stands in for the browser's own peer, with
+// only what the viewer uses of one. Pictures are decoded here, drawn on a
+// canvas, and the canvas is what the <video> element plays, so the rest of
+// the page does not know the difference.
+class AppPeer extends EventTarget {
+  constructor(config) {
+    super();
+    this.iceServers = config?.iceServers || null;
+    this.connectionState = 'new';
+    this.iceGatheringState = 'new';
+    this.localDescription = null;
+    this.id = 0;
+    this.shut = false;
+    this.wire = null;
+    this.decoder = null;
+    this.needKey = true;
+    this.failures = 0;
+    this.decoded = 0;
+    this.skipped = 0;
+    this.canvas = document.createElement('canvas');
+    this.brush = this.canvas.getContext('2d', { alpha: false, desynchronized: true });
+    this.stream = null;
+    this.sounds = null;
+  }
+  addTransceiver() {}
+  createDataChannel() {
+    const peer = this;
+    this.wire = {
+      readyState: 'connecting', onopen: null, onmessage: null,
+      send(text) { if (peer.id && !peer.shut) native.invoke('rtc_send', { id: peer.id, text }).catch(() => {}); },
+      close() { this.readyState = 'closed'; },
+    };
+    return this.wire;
+  }
+  // The app gathers every address before it hands the offer back, so there
+  // is nothing more to wait for afterwards.
+  async createOffer() {
+    const events = new window.__TAURI__.core.Channel();
+    events.onmessage = m => this.heard(m);
+    const media = new window.__TAURI__.core.Channel();
+    media.onmessage = m => this.given(m);
+    const made = await native.invoke('rtc_open', { hostId: nativeHost, iceServers: this.iceServers, events, media });
+    this.id = made.id;
+    if (this.shut) native.invoke('rtc_close', { id: this.id }).catch(() => {});
+    return made.offer;
+  }
+  async setLocalDescription(offer) {
+    this.localDescription = offer;
+    this.iceGatheringState = 'complete';
+  }
+  async setRemoteDescription(answer) {
+    await native.invoke('rtc_answer', { id: this.id, sdp: answer.sdp });
+  }
+  heard(m) {
+    if (this.shut) return;
+    if (m.e === 'state') {
+      this.connectionState = m.s;
+      if (this.onconnectionstatechange) this.onconnectionstatechange();
+    } else if (m.e === 'open' && this.wire) {
+      this.wire.readyState = 'open';
+      if (this.wire.onopen) this.wire.onopen();
+    } else if (m.e === 'message' && this.wire?.onmessage) {
+      this.wire.onmessage({ data: m.d });
+    } else if (m.e === 'shut' && this.wire) {
+      this.wire.readyState = 'closed';
+    }
+  }
+  // One picture or one packet of sound: a byte for which, a byte of flags
+  // (1: a key picture), eight for the time in microseconds, then the data.
+  given(message) {
+    if (this.shut || !(message instanceof ArrayBuffer) || message.byteLength < 11) return;
+    const head = new DataView(message);
+    const time = Number(head.getBigUint64(2, true));
+    const data = new Uint8Array(message, 10);
+    if (head.getUint8(0) === 1) this.picture(head.getUint8(1) === 1, time, data);
+    else if (head.getUint8(0) === 2) this.sound(time, data);
+  }
+  wantKey() {
+    this.needKey = true;
+    native.invoke('rtc_key', { id: this.id }).catch(() => {});
+  }
+  picture(key, time, data) {
+    if (this.needKey && !key) return;
+    if (!this.decoder) {
+      try {
+        this.decoder = new VideoDecoder({ output: frame => this.show(frame), error: () => this.decoderFailed() });
+        this.decoder.configure({ codec: 'avc1.42E01F', optimizeForLatency: true });
+      } catch { return this.decoderFailed(); }
+    }
+    // Falling behind: better to jump to the present than to show the past.
+    if (!key && this.decoder.decodeQueueSize > 6) {
+      this.skipped++;
+      return this.wantKey();
+    }
+    this.needKey = false;
+    try { this.decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: time, data })); }
+    catch { this.decoderFailed(); }
+  }
+  decoderFailed() {
+    try { this.decoder?.close(); } catch {}
+    this.decoder = null;
+    if (this.shut) return;
+    this.failures++;
+    // A decoder that has never shown anything is not going to start.
+    if (!this.decoded && this.failures >= 4) {
+      if (pc === this) leave('This computer could not decode the video (H.264). On Linux that needs the GStreamer "libav" or "openh264" plugins.');
+      return;
+    }
+    this.wantKey();
+  }
+  show(frame) {
+    if (this.shut) return frame.close();
+    const canvas = this.canvas;
+    if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
+      canvas.width = frame.displayWidth;
+      canvas.height = frame.displayHeight;
+    }
+    this.brush.drawImage(frame, 0, 0);
+    frame.close();
+    this.decoded++;
+    this.failures = 0;
+    if (!this.stream) {
+      this.stream = canvas.captureStream();
+      if (this.ontrack) this.ontrack({ track: this.stream.getVideoTracks()[0], streams: [this.stream], receiver: {} });
+    }
+  }
+  // Sound: each packet decoded and queued to play straight after the one
+  // before, a little behind the present so a late packet leaves no gap.
+  sound(time, data) {
+    if (!this.sounds) {
+      try {
+        const context = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+        const out = context.createMediaStreamDestination();
+        const decoder = new AudioDecoder({ output: heard => this.play(heard), error: () => {} });
+        decoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
+        this.sounds = { context, out, decoder, at: 0 };
+        if (this.ontrack) this.ontrack({ track: out.stream.getAudioTracks()[0], streams: [out.stream], receiver: {} });
+      } catch { this.sounds = { broken: true }; }
+    }
+    if (this.sounds.broken || this.sounds.decoder.state !== 'configured') return;
+    try { this.sounds.decoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: time, data })); } catch {}
+  }
+  play(heard) {
+    const sounds = this.sounds;
+    if (this.shut || !sounds || sounds.broken) return heard.close();
+    const { context, out } = sounds;
+    if (context.state === 'suspended') context.resume().catch(() => {});
+    const buffer = context.createBuffer(heard.numberOfChannels, heard.numberOfFrames, heard.sampleRate);
+    for (let c = 0; c < heard.numberOfChannels; c++) {
+      const plane = new Float32Array(heard.numberOfFrames);
+      heard.copyTo(plane, { planeIndex: c, format: 'f32-planar' });
+      buffer.copyToChannel(plane, c);
+    }
+    heard.close();
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(out);
+    const now = context.currentTime;
+    if (sounds.at < now + 0.01 || sounds.at > now + 0.5) sounds.at = now + 0.06;
+    source.start(sounds.at);
+    sounds.at += buffer.duration;
+  }
+  // The figures the app counts, in the shape a browser gives them, with what
+  // only this page knows (pictures decoded, and their size) added.
+  async getStats() {
+    const report = new Map();
+    if (!this.id || this.shut) return report;
+    for (const entry of await native.invoke('rtc_stats', { id: this.id })) {
+      if (entry.type === 'inbound-rtp') Object.assign(entry, {
+        framesDecoded: this.decoded, framesDropped: this.skipped, frameWidth: this.canvas.width, frameHeight: this.canvas.height,
+        decoderImplementation: 'WebCodecs',
+      });
+      report.set(entry.id, entry);
+    }
+    return report;
+  }
+  close() {
+    if (this.shut) return;
+    this.shut = true;
+    this.connectionState = 'closed';
+    try { this.decoder?.close(); } catch {}
+    try { this.sounds?.decoder?.close(); } catch {}
+    try { this.sounds?.context?.close(); } catch {}
+    try { this.stream?.getTracks().forEach(track => track.stop()); } catch {}
+    if (this.id) native.invoke('rtc_close', { id: this.id }).catch(() => {});
+  }
+}
+// The browser's own peer where there is one.
+const Peer = window.RTCPeerConnection || (native && window.VideoDecoder ? AppPeer : null);
+
 async function connect(w) {
   msg.textContent = 'Connecting…';
   try {
@@ -849,7 +1043,8 @@ async function connect(w) {
     let ice = null;
     if (native) { try { ice = await native.invoke('ice_servers', { hostId: nativeHost }); } catch {} }
     // Events from a connection we have since replaced (switching screens) are ignored.
-    const me = new RTCPeerConnection(ice ? { iceServers: ice.iceServers } : undefined);
+    if (!Peer) throw new Error('This browser cannot play the video (it has no WebRTC).');
+    const me = new Peer(ice ? { iceServers: ice.iceServers } : undefined);
     pc = me;
     pc.addTransceiver('video', { direction: 'recvonly' });
     pc.addTransceiver('audio', { direction: 'recvonly' });

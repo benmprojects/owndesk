@@ -1,7 +1,8 @@
 # The OwnDesk app
 
 A desktop app for connecting to paired OwnDesk hosts. It is built with Tauri 2:
-a Rust core plus the system WebView2.
+a Rust core plus the system's web view (WebView2 on Windows, WebKitGTK on
+Linux, Android's WebView on a phone).
 
 ## What it does
 
@@ -447,6 +448,57 @@ Prerequisites: Android Studio (for its Java), the SDK, NDK 30 under
   emulator's ARM translation has no AES instructions. That is an emulator
   limit, not a bug in the app.
 
+## Linux
+
+The same code builds a Linux app (`.deb` and AppImage, for x86-64), which is
+both the app and, on the **This computer** page, a host.
+
+- **Video without WebRTC in the web view.** WebKitGTK is built without
+  WebRTC on Debian and Ubuntu, though it decodes H.264 and Opus when handed
+  them (WebCodecs). So the app makes the connection itself
+  (`src-tauri/src/nativertc.rs`, the same `webrtc` crate as the hosts): it
+  offers to receive video and sound, puts the RTP back into whole pictures,
+  asks for a key picture after a loss, and passes pictures and sound to the
+  page over a Tauri channel. In the page, `AppPeer` (in `web/index.html`)
+  stands in for `RTCPeerConnection` with just what the viewer uses: it
+  decodes with `VideoDecoder`, draws on a canvas and plays the canvas in the
+  `<video>` element, and plays sound through Web Audio. `getStats()` gives
+  the figures Link check reads, in a browser's shape. Where the web view does
+  have WebRTC (Windows, Android, a browser) nothing changes.
+- **Decoding on the processor.** GStreamer picks a graphics-card H.264
+  decoder whenever one is registered, and one that is present but does not
+  work (NVIDIA's under WSL, VA-API with no driver) decodes nothing. So the app
+  takes those out of the running at start (`GST_PLUGIN_FEATURE_RANK`, see
+  `lib.rs`) unless `OWNDESK_HARDWARE_DECODE=1` or that variable is already set.
+- **The device key** is kept as SSH keeps its keys: a file only this user can
+  read (mode 600) in a folder only this user can open (700), under
+  `$XDG_DATA_HOME/owndesk-client` (`~/.local/share/owndesk-client`). There is
+  no keyring every Linux desktop has.
+- **This computer (the host).** The phone host (`src-tauri/src/phonehost/`)
+  runs here too, with `phonehost/linuxside.rs` in place of the Android side:
+  the X11 root window read about 30 times a second with the pointer drawn in
+  (XFixes), OpenH264 on the processor, input through XTEST (keys by their
+  place, typed text by its characters, lending a spare key code for one the
+  keyboard lacks), text from a viewer offered as the CLIPBOARD selection,
+  received files moved into Downloads, and an Allow / Deny dialog for devices
+  without unattended access. A Wayland session is refused with a message.
+  The page is `ui/phone.html`, reworded for a computer as it is shown.
+- **Clipboard.** Text copied on Linux goes to the PC as it is copied (the
+  clipboard is looked at twice a second) and the PC's text comes back.
+  Pictures and files do not cross to or from Linux yet.
+- **Updates.** The release has one file per kind of build: an AppImage
+  replaces itself where it is and starts again; a `.deb` is installed with
+  `pkexec dpkg -i`, which asks for an administrator's password.
+
+To build, on Ubuntu 22.04 or later:
+
+```sh
+sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file pkg-config nasm \
+  libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+cd client && npm ci && npx tauri build      # .deb and AppImage in src-tauri/target/release/bundle
+```
+
 ## Updates
 
 The app updates itself from the project's GitHub releases
@@ -457,7 +509,7 @@ signed with the project's Ed25519 key. The matching public key is compiled in
 offered or installed, whatever server answers, and the download is checked
 against the signed SHA-256 before it runs. Windows runs the new MSI (which
 asks for administrator approval); Android hands the APK to the system
-installer (which asks first). The machine list shows the version, checks once
+installer (which asks first); Linux is described above. The machine list shows the version, checks once
 a day unless turned off, and offers an update when one is newer.
 
 A build with an empty `update-key.txt` has no updater (it just shows its
@@ -512,5 +564,8 @@ for a week, so the first build after a quiet spell is a slow one.)
 - Going through a rendezvous server from a browser (the app only).
 - Discovering hosts on the tailnet and LAN (pairing still needs the QR code).
 - App windows on Android (it keeps one viewer and switches between windows).
+- On Linux as a host: Wayland, sound, single app windows, the lock screen,
+  and running without the app open. As an app: pictures and files on the
+  clipboard.
 - Copying folders by drag and drop or copy and paste (the file manager
   copies them).

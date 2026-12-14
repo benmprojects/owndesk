@@ -58,14 +58,14 @@ fn refuse(status: StatusCode, why: &str) -> Response {
 /// The checks every transfer call makes.
 fn allowed(device: &store::Device, files: bool) -> Result<(), Response> {
     if !session::active_owners().contains(&device.id) {
-        return Err(refuse(StatusCode::CONFLICT, "Open this phone's screen first."));
+        return Err(refuse(StatusCode::CONFLICT, super::named!("Open this ", "'s screen first.")));
     }
     if !device.perms.control {
-        return Err(refuse(StatusCode::FORBIDDEN, "This device may only watch this phone."));
+        return Err(refuse(StatusCode::FORBIDDEN, super::named!("This device may only watch this ", ".")));
     }
     let (ok, what) = if files { (device.perms.files, "send files to") } else { (device.perms.clipboard, "use the clipboard of") };
     if !ok {
-        return Err(refuse(StatusCode::FORBIDDEN, &format!("This device may not {what} this phone.")));
+        return Err(refuse(StatusCode::FORBIDDEN, &format!("This device may not {what} this {}.", super::WHAT)));
     }
     Ok(())
 }
@@ -99,7 +99,7 @@ pub async fn set_text(auth::Authed(device): auth::Authed, axum::Json(body): axum
         return r;
     }
     if body.text.chars().count() > 1_000_000 {
-        return refuse(StatusCode::PAYLOAD_TOO_LARGE, "That text is too long for the phone's clipboard.");
+        return refuse(StatusCode::PAYLOAD_TOO_LARGE, super::named!("That text is too long for the ", "'s clipboard."));
     }
     bridge::send(&json!({ "op": "clip", "text": body.text }));
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -107,7 +107,7 @@ pub async fn set_text(auth::Authed(device): auth::Authed, axum::Json(body): axum
 }
 
 pub async fn set_picture(_device: auth::Authed) -> Response {
-    refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, "Pictures can't be put on the phone's clipboard. Send the picture as a file instead.")
+    refuse(StatusCode::UNSUPPORTED_MEDIA_TYPE, super::named!("Pictures can't be put on the ", "'s clipboard. Send the picture as a file instead."))
 }
 
 /// A file name that is safe to save (as the PC host's `safe_name`).
@@ -140,7 +140,7 @@ pub async fn start(auth::Authed(device): auth::Authed, axum::Json(body): axum::J
     let part = folder().join(format!("{id}.part"));
     let file = match std::fs::File::create(&part) {
         Ok(file) => file,
-        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not start the file on the phone: {e}")),
+        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not start the file on the {}: {e}", super::WHAT)),
     };
     let mut uploads = uploads();
     let map = uploads.get_or_insert_with(HashMap::new);
@@ -179,7 +179,7 @@ pub async fn chunk(auth::Authed(device): auth::Authed, RawQuery(q): RawQuery, bo
         return refuse(StatusCode::CONFLICT, "pieces arrived out of order");
     }
     if let Err(e) = upload.file.write_all(&body) {
-        return refuse(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not write the file on the phone: {e}"));
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not write the file on the {}: {e}", super::WHAT));
     }
     upload.received += body.len() as u64;
     upload.touched = Instant::now();
@@ -234,12 +234,12 @@ pub async fn finish(auth::Authed(device): auth::Authed, axum::Json(body): axum::
             }
             other => {
                 let _ = std::fs::remove_file(&part);
-                let why = other.as_ref().and_then(|e| e["why"].as_str()).unwrap_or("the phone didn't answer").to_string();
-                return refuse(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not save {name} on the phone: {why}"));
+                let why = other.as_ref().and_then(|e| e["why"].as_str()).unwrap_or(super::named!("the ", " didn't answer")).to_string();
+                return refuse(StatusCode::INTERNAL_SERVER_ERROR, &format!("Could not save {name} on the {}: {why}", super::WHAT));
             }
         }
     }
-    axum::Json(json!({ "saved": saved, "folder": "Downloads (on the phone)", "clipboard": false })).into_response()
+    axum::Json(json!({ "saved": saved, "folder": super::named!("Downloads (on the ", ")"), "clipboard": false })).into_response()
 }
 
 pub async fn cancel(auth::Authed(device): auth::Authed, axum::Json(body): axum::Json<Ids>) -> Response {
@@ -257,7 +257,7 @@ pub async fn cancel(auth::Authed(device): auth::Authed, axum::Json(body): axum::
 
 /// Files copied on the phone can't be offered (see the top of this file).
 pub async fn nothing(_device: auth::Authed) -> Response {
-    refuse(StatusCode::NOT_FOUND, "Nothing was copied on the phone.")
+    refuse(StatusCode::NOT_FOUND, super::named!("Nothing was copied on the ", "."))
 }
 
 #[cfg(test)]

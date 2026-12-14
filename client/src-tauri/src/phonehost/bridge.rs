@@ -1,6 +1,10 @@
 //! The local link to the Android side (Bridge.kt): H.264 video and the
 //! phone's state come in; commands and the viewer's input go out.
 //!
+//! On Linux there is no other side to link to: the same commands are carried
+//! out in this program (`linuxside.rs`), which hands its pictures and events
+//! straight to the same queues.
+//!
 //! A TCP connection on 127.0.0.1 that only the app itself can open: Android
 //! is handed the port and a one-time token through the app's own plugin, and
 //! the first message must be that token.
@@ -44,7 +48,7 @@ fn problem(why: Option<String>) {
 
 /// Whether the Android side (video, input) is connected, and if not, why.
 pub fn status() -> Value {
-    let connected = OUT.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    let connected = cfg!(target_os = "linux") || OUT.lock().unwrap_or_else(|e| e.into_inner()).is_some();
     let why = PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone();
     use std::sync::atomic::Ordering::Relaxed;
     json!({
@@ -80,6 +84,9 @@ pub fn events() -> broadcast::Receiver<Value> {
 
 /// The phone's latest state, if the Android side has said.
 pub fn state() -> Value {
+    #[cfg(target_os = "linux")]
+    return super::linuxside::state();
+    #[cfg(not(target_os = "linux"))]
     STATE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -87,8 +94,26 @@ pub fn state() -> Value {
         .unwrap_or_else(|| json!({ "t": "phone", "mode": "unknown", "bridge": status() }))
 }
 
+/// A picture from this computer's own side (Linux).
+#[cfg(target_os = "linux")]
+pub(super) fn deliver_frame(pts_us: u64, key: bool, data: Vec<u8>) {
+    let _ = links().frames.send(Arc::new(Frame { pts_us, key, data: data.into() }));
+}
+
+/// An event from this computer's own side (Linux), as the Android side sends them.
+#[cfg(target_os = "linux")]
+pub(super) fn deliver_event(event: Value) {
+    let _ = links().events.send(event);
+}
+
 /// Sends a command to the Android side ({"op": …}).
 pub fn send(message: &Value) {
+    // Linux: carried out here and now.
+    #[cfg(target_os = "linux")]
+    if true {
+        SENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return super::linuxside::handle(message);
+    }
     let text = message.to_string().into_bytes();
     let mut packet = Vec::with_capacity(5 + text.len());
     packet.push(1);
@@ -103,7 +128,7 @@ pub fn send(message: &Value) {
 
 /// Opens the link (once per run of the app) and hands Android its address.
 pub async fn start() {
-    if STARTED.set(()).is_err() {
+    if STARTED.set(()).is_err() || cfg!(target_os = "linux") {
         return;
     }
     let listener = match tokio::net::TcpListener::bind(("127.0.0.1", 0)).await {

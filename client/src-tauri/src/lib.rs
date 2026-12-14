@@ -17,11 +17,18 @@ mod finder;
 #[cfg(target_os = "android")]
 mod keystore;
 mod link;
+/// A video connection made by the app, where the web view has none.
+#[cfg(desktop)]
+mod nativertc;
 mod net;
 mod phonehost;
 mod store;
 /// The Windows host, managed from the app ("This PC").
 #[cfg(windows)]
+mod thispc;
+/// Other desktops have no Windows host to manage.
+#[cfg(all(desktop, not(windows)))]
+#[path = "thispc_none.rs"]
 mod thispc;
 mod transfer;
 mod update;
@@ -501,7 +508,29 @@ fn decode_qr(request: tauri::ipc::Request<'_>) -> Result<Option<String>, String>
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// Linux: the web view decodes video through GStreamer, and it takes a
+/// graphics-card decoder whenever one is registered, whether or not it works
+/// on this machine (NVIDIA's under WSL, VA-API with no driver behind it). One
+/// that fails shows nothing at all, and giving the processor's decoders a
+/// higher rank does not change the web view's mind. So the graphics-card
+/// H.264 decoders are taken out of the running: the processor's own (libav or
+/// OpenH264) works everywhere, and a remote screen costs a modern processor
+/// little. `OWNDESK_HARDWARE_DECODE=1` leaves GStreamer's own choice alone,
+/// as does setting `GST_PLUGIN_FEATURE_RANK` yourself.
+#[cfg(target_os = "linux")]
+fn prefer_software_decoding() {
+    const NOT_THESE: &str =
+        "nvh264dec:NONE,nvh264sldec:NONE,vah264dec:NONE,vaapih264dec:NONE,v4l2h264dec:NONE,v4l2slh264dec:NONE,qsvh264dec:NONE,msdkh264dec:NONE";
+    if std::env::var_os("OWNDESK_HARDWARE_DECODE").is_some() || std::env::var_os("GST_PLUGIN_FEATURE_RANK").is_some() {
+        return;
+    }
+    // SAFETY: the first thing `run` does, before any other thread exists.
+    unsafe { std::env::set_var("GST_PLUGIN_FEATURE_RANK", NOT_THESE) };
+}
+
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    prefer_software_decoding();
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init());
@@ -515,6 +544,13 @@ pub fn run() {
             store::init_dir(dir);
         }
         // The phone host comes back on if it was on.
+        phonehost::start_if_enabled();
+        Ok(())
+    });
+    // Linux: this computer can be a host, as a phone can (phonehost).
+    #[cfg(target_os = "linux")]
+    let builder = builder.plugin(tauri_plugin_clipboard_manager::init()).setup(|app| {
+        let _ = phonehost::APP.set(app.handle().clone());
         phonehost::start_if_enabled();
         Ok(())
     });
@@ -563,6 +599,12 @@ pub fn run() {
         link::link_probe,
         link::save_link_report,
         link::link_reports,
+        nativertc::rtc_open,
+        nativertc::rtc_answer,
+        nativertc::rtc_send,
+        nativertc::rtc_key,
+        nativertc::rtc_stats,
+        nativertc::rtc_close,
         phonehost::server::phone_host_status,
         phonehost::server::phone_host_start,
         phonehost::server::phone_host_stop,

@@ -2,7 +2,9 @@
 
 Use your own Windows PC's apps from your Android phone or another PC: one
 app at a time in its own window, or the whole desktop. And the other way
-round: see and control your Android phone from your PC. OwnDesk runs on your
+round: see and control your Android phone from your PC. A Linux computer can
+do both as well: use your PCs and phones from it, and be seen and controlled
+itself. OwnDesk runs on your
 own devices and they talk to each other directly, over your local network or
 [Tailscale](https://tailscale.com). There is no OwnDesk cloud service and no
 account, and nothing readable ever goes through anyone else's servers.
@@ -12,15 +14,15 @@ To reach your devices from other networks without Tailscale, you can deploy
 your own small [rendezvous server](#away-from-home-your-own-rendezvous-server)
 to a free Cloudflare account. It only passes encrypted data along.
 
-| | Windows | Android |
-|---|---|---|
-| **Be controlled** (host) | Yes: a service, including the lock screen | Yes: in the app, **This phone** |
-| **Control another device** (app) | Yes: MSI | Yes: APK |
+| | Windows | Android | Linux |
+|---|---|---|---|
+| **Be controlled** (host) | Yes: a service, including the lock screen | Yes: in the app, **This phone** | Yes: in the app, **This computer** (X11 desktops, so far) |
+| **Control another device** (app) | Yes: MSI | Yes: APK | Yes: `.deb` and AppImage |
 
 Any modern browser can also view a host, without installing anything.
 
-**Download:** the Windows app (`.msi`), the Android app (`.apk`) and the
-Windows host (`.zip`) are on the
+**Download:** the Windows app (`.msi`), the Android app (`.apk`), the Linux
+app (`.deb` or `.AppImage`) and the Windows host (`.zip`) are on the
 [Releases](https://github.com/benmprojects/owndesk/releases) page.
 
 - **One app, not the whole screen.** Each app opens in its own window on a
@@ -45,7 +47,9 @@ Windows host (`.zip`) are on the
 
 The Windows host runs on Windows 10 (2004 or later) and Windows 11. The
 Android app needs Android 7 or later to control a PC; being controlled needs
-Android 11 or later, and black-screen mode Android 14 or later.
+Android 11 or later, and black-screen mode Android 14 or later. The Linux
+app is for 64-bit Intel and AMD computers; see [Linux](#linux) for what it
+needs and what it can't do yet.
 
 > OwnDesk is young software. It has been used on a small number of PCs and
 > phones. Read the security notes below before installing it on PCs that
@@ -102,6 +106,12 @@ Android 11 or later, and black-screen mode Android 14 or later.
   your Cloudflare account; it is not what protects your PC.
 - **Passwords:** OwnDesk never stores or replays them. At the lock screen you
   type your own password, live.
+- **On Linux the device's key is a file** (`~/.local/share/owndesk-client/identity.bin`)
+  that only your user can read, in a folder only your user can open, the way
+  SSH keeps its keys. Linux has no keyring that every desktop provides, so
+  the key is not sealed the way it is on Windows (DPAPI) and Android (the
+  Keystore): another program running as you, or anyone with root, can read
+  it. The same holds for a Linux host's key and device list beside it.
 - **A phone as a host** follows the same rules: its own certificate, paired
   devices with their own permissions, an Allow / Deny prompt on the phone for
   devices without unattended access, a notification for as long as it can be
@@ -191,10 +201,10 @@ account (see [rendezvous/README.md](rendezvous/README.md)). Without the
 relay, such a connection fails with a message and Tailscale remains the way
 through.
 
-## The app (Windows and Android)
+## The app (Windows, Android and Linux)
 
-The app is in [client/](client/): a Tauri 2 app for Windows (MSI) and Android
-(APK). Get it from [Releases](https://github.com/benmprojects/owndesk/releases)
+The app is in [client/](client/): a Tauri 2 app for Windows (MSI), Android
+(APK) and Linux (`.deb`, AppImage). Get it from [Releases](https://github.com/benmprojects/owndesk/releases)
 or see [client/README.md](client/README.md) to build it. Open it, choose
 **Add a PC**, and scan the QR code the PC shows (or paste its link).
 
@@ -253,6 +263,71 @@ What you get, and what Android limits:
 Details, and how it works, are in
 [client/README.md](client/README.md#this-phone-the-phone-as-a-host).
 
+## Linux
+
+### Install
+
+Download the `.deb` (Debian, Ubuntu and their relatives) or the `.AppImage`
+(any distribution) from
+[Releases](https://github.com/benmprojects/owndesk/releases).
+
+```sh
+sudo apt install ./OwnDesk_*_amd64.deb      # brings in the GStreamer plugins it needs
+# or
+chmod +x OwnDesk_*_x86_64.AppImage && ./OwnDesk_*_x86_64.AppImage
+```
+
+The picture is H.264, decoded by GStreamer: the `.deb` depends on the
+plugins that does it (`gstreamer1.0-libav` and the base, good and bad sets),
+and the AppImage carries them. The app is built on Ubuntu 22.04 and has been
+tried on Ubuntu 26.04.
+
+### Use your PCs and phones from Linux
+
+The same as on Windows: **Add a PC**, then paste the pairing link the other
+device shows (a computer has no camera to scan with). Each app opens in a
+window of its own, or you can open the whole desktop. Sound, copied text
+(both ways), files and Link check are there too; copied pictures do not
+cross to or from Linux yet.
+
+One thing is different underneath. The web view a Linux app gets (WebKitGTK)
+is built without WebRTC on Debian and Ubuntu, so on Linux the app makes the
+video connection itself and hands the pictures to the page to decode. Video
+is decoded on the processor, because a graphics-card decoder that is present
+but does not work shows nothing at all; set `OWNDESK_HARDWARE_DECODE=1`
+before starting the app to let GStreamer choose.
+
+### Control the computer from your other devices (This computer)
+
+1. In the app, open **This computer** and choose **Turn on**.
+2. Choose **Show pairing code**, tick what the other device may do, and scan
+   the code with OwnDesk on the other device, or open its link there.
+
+What you get, and what it can't do yet:
+
+- **Picture:** the desktop you are signed in to, every monitor together, with
+  the pointer, at up to 30 frames a second. A screen that is not changing
+  sends nothing.
+- **Control:** the mouse, the wheel and the keyboard. Keys are pressed by
+  their place on the keyboard, as on a PC; text typed on a phone arrives as
+  the characters it is, whatever this computer's keyboard layout.
+- **Clipboard and files:** text copied on the other device can be pasted
+  here, and files sent here land in Downloads. Nothing comes back the other
+  way yet.
+- **Allow or Deny:** a device paired without unattended access makes a
+  dialog appear here, refused if nobody answers in 30 seconds. **Lock when I
+  disconnect** locks this session when the other device leaves.
+- **X11 only.** On a Wayland desktop an X11 program can't see or work the
+  screen, so OwnDesk refuses to turn on there and says why. Choose an Xorg or
+  X11 session when you sign in, if your desktop offers one (some recent
+  desktops no longer do).
+- **While the app is open.** The host runs in the app, as you: it shows what
+  you see and nothing else. There is no service, so no lock screen and no
+  sign-in screen, and it stops when the app is closed.
+- **No sound** from a Linux computer yet, no single app windows (the whole
+  desktop only), and no bar on the screen saying who is connected: the
+  **This computer** page's log has every sign-in and session.
+
 ## Build
 
 Host, on Windows with Rust and Visual Studio 2022 (its C++ tools, and the
@@ -282,13 +357,18 @@ path if yours is elsewhere.
 | `src/service.rs`, `src/consent.rs`, `src/indicator.rs`, `src/audit.rs` | The service, the consent prompt, the session bar, the event log |
 | `src/appctl.rs` | Being turned on, managed and kept up to date by the app's This PC page |
 | `web/index.html` | The viewer page (built into both the host and the app) |
-| `client/` | The Windows and Android app (and, in `client/src-tauri/src/phonehost/`, the phone host, which shares `auth.rs`, `store.rs`, `tls.rs`, `rendezvous.rs` and `audit.rs` with the PC host) |
+| `client/src-tauri/src/nativertc.rs` | Linux: the app's own WebRTC peer, for a web view that has none |
+| `client/src-tauri/src/phonehost/linuxside.rs` | Linux as a host: the X11 screen, input, clipboard and received files |
+| `client/` | The Windows, Android and Linux app (and, in `client/src-tauri/src/phonehost/`, the phone host, which a Linux computer uses too, and which shares `auth.rs`, `store.rs`, `tls.rs`, `rendezvous.rs` and `audit.rs` with the PC host) |
 | `rendezvous/` | The optional rendezvous server: a Cloudflare Worker you deploy to your own account |
 
 ## Limits
 
-- Hosts are Windows PCs and Android phones. There is no host or app for
-  macOS, Linux or iOS (a browser can view from them).
+- Hosts are Windows PCs, Android phones and Linux computers with an X11
+  desktop. There is no host or app for macOS or iOS (a browser can view from
+  them).
+- A Linux host shows the whole desktop only, without sound, while the app is
+  open; see [Linux](#linux).
 - Devices reach each other on the same network, over Tailscale, or through
   a rendezvous server you deploy yourself; there is no shared public one.
   Through the rendezvous server a browser can't be used, only the app.

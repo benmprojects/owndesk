@@ -3,9 +3,13 @@
 #     git tag v0.2.0
 #     git push origin v0.2.0
 #
-# It builds the Windows host, the Windows app (MSI) and the Android app (APK),
-# signs the update description, and attaches everything to a GitHub release.
-# Installed apps find it from there (client/src-tauri/src/update.rs).
+# It builds the Windows host, the Windows app (MSI), the Android app (APK) and
+# the Linux app (.deb and AppImage), signs the update description, and
+# attaches everything to a GitHub release. Installed apps find it from there
+# (client/src-tauri/src/update.rs).
+#
+# The Linux app is built by a job of its own, on Linux, and handed to the main
+# job, which signs and publishes everything together.
 #
 # A push to main runs the same build and tests without signing or publishing.
 # That is also what fills the build cache: GitHub only lets a tag's build read
@@ -37,7 +41,74 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
+  # The Linux app. On the oldest Ubuntu GitHub offers, so the AppImage runs on
+  # that and everything newer.
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # What a Tauri app needs to build on Linux, the assembler OpenH264 is
+      # quicker with, and the GStreamer plugins the AppImage carries with it
+      # (the .deb asks the system for them instead).
+      - name: Install what the build needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev build-essential curl wget file pkg-config nasm \
+            libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/src-tauri -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # As in the main job: the app takes its version from these files.
+      - name: Version from the tag
+        if: github.ref_type == 'tag'
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "The tag must look like v1.2.3 (got $GITHUB_REF_NAME)."; exit 1; }
+          sed -i -E "s/\"version\":[[:space:]]*\"[^\"]+\"/\"version\": \"$version\"/" client/src-tauri/tauri.conf.json
+          sed -i -E "0,/^version[[:space:]]*=[[:space:]]*\"[^\"]+\"/s//version = \"$version\"/" client/src-tauri/Cargo.toml
+          cargo update --workspace --manifest-path client/src-tauri/Cargo.toml
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Test
+        run: cargo test --release --manifest-path client/src-tauri/Cargo.toml
+
+      - name: Build the Linux app
+        working-directory: client
+        run: |
+          npm ci
+          npx tauri build
+
+      - name: Collect
+        run: |
+          version=$(sed -n -E 's/.*"version":[[:space:]]*"([^"]+)".*/\1/p' client/src-tauri/tauri.conf.json | head -1)
+          mkdir linux-dist
+          cp client/src-tauri/target/release/bundle/deb/*.deb "linux-dist/OwnDesk_${version}_amd64.deb"
+          cp client/src-tauri/target/release/bundle/appimage/*.AppImage "linux-dist/OwnDesk_${version}_x86_64.AppImage"
+          ls -l linux-dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-app
+          path: linux-dist/
+          if-no-files-found: error
+          retention-days: 7
+
   release:
+    needs: linux
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -139,6 +210,13 @@ jobs:
           }
           try { ./build-android.ps1 } finally { if ($keystore) { Remove-Item $keystore } }
 
+      - name: Fetch the Linux app
+        if: github.ref_type == 'tag'
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-app
+          path: linux-dist
+
       - name: Collect and sign
         if: github.ref_type == 'tag'
         shell: pwsh
@@ -150,8 +228,10 @@ jobs:
           Copy-Item (Get-ChildItem client/src-tauri/target/release/bundle/msi/*.msi | Select-Object -First 1) "dist/OwnDesk_${env:VERSION}_x64.msi"
           Copy-Item client/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "dist/OwnDesk_${env:VERSION}.apk"
           Compress-Archive -Path target/release/owndesk.exe, deploy-service.ps1, README.md, REMOTE-UNLOCK.md, LICENSE, NOTICE -DestinationPath "dist/OwnDesk-host_${env:VERSION}_x64.zip"
+          Copy-Item "linux-dist/OwnDesk_${env:VERSION}_amd64.deb", "linux-dist/OwnDesk_${env:VERSION}_x86_64.AppImage" dist
           node tools/sign-update.mjs $env:VERSION dist "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}" `
-            "windows-x64=dist/OwnDesk_${env:VERSION}_x64.msi" "android-arm64=dist/OwnDesk_${env:VERSION}.apk"
+            "windows-x64=dist/OwnDesk_${env:VERSION}_x64.msi" "android-arm64=dist/OwnDesk_${env:VERSION}.apk" `
+            "linux-x64-deb=dist/OwnDesk_${env:VERSION}_amd64.deb" "linux-x64-appimage=dist/OwnDesk_${env:VERSION}_x86_64.AppImage"
 
       - name: Publish the release
         if: github.ref_type == 'tag'

@@ -105,7 +105,7 @@ pub fn clip_unwatch(host_id: String) {
 }
 
 async fn watch(app: AppHandle, host_id: String, stop: Arc<AtomicBool>) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let local = tauri::async_runtime::spawn(send_local_copies(app.clone(), host_id.clone(), Arc::clone(&stop)));
     let mut seq = match call(&host_id, "GET", "/api/clipboard", Vec::new(), None, Duration::from_secs(15)).await.and_then(Answer::ok) {
         Ok(answer) => answer.json().ok().and_then(|v| v["seq"].as_u64()).unwrap_or(0),
@@ -136,7 +136,7 @@ async fn watch(app: AppHandle, host_id: String, stop: Arc<AtomicBool>) {
         }
     }
     stop.store(true, Ordering::SeqCst);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     let _ = local.await;
 }
 
@@ -227,15 +227,48 @@ fn set_local_text(_app: &AppHandle, text: &str) -> Result<(), String> {
         local_own();
         result
     }
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "linux"))]
     {
         use tauri_plugin_clipboard_manager::ClipboardExt;
         _app.clipboard().write_text(text.to_string()).map_err(|e| e.to_string())
     }
-    #[cfg(not(any(windows, target_os = "android")))]
+    #[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
     {
         let _ = text;
         Err("no clipboard here".into())
+    }
+}
+
+/// Linux: sends text copied here to the PC, as it is copied. (Text only:
+/// pictures and files are not read from a Linux clipboard yet.) The desktop
+/// gives no notice of a copy, so the clipboard is looked at twice a second.
+#[cfg(target_os = "linux")]
+async fn send_local_copies(app: AppHandle, host_id: String, stop: Arc<AtomicBool>) {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    const MAX_TEXT: usize = 1_000_000;
+    let read = |app: &AppHandle| app.clipboard().read_text().unwrap_or_default();
+    let mut last = read(&app);
+    while !stop.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let now = read(&app);
+        if now == last {
+            continue;
+        }
+        last = now.clone();
+        // Nothing, too much, or the PC's own copy that `apply` put here.
+        if now.is_empty() || now.chars().count() > MAX_TEXT || !crossing(now.as_bytes()) {
+            continue;
+        }
+        match call_json(&host_id, "POST", "/api/clipboard", json!({ "text": now })).await {
+            Ok(_) => {
+                let _ = app.emit("clip", json!({ "hostId": host_id, "kind": "sent", "what": "text" }));
+            }
+            // A view-only device can't change the PC's clipboard: stop trying.
+            Err(e) if e.starts_with("403") => break,
+            Err(e) => {
+                let _ = app.emit("clip", json!({ "hostId": host_id, "kind": "error", "why": e }));
+            }
+        }
     }
 }
 
@@ -306,12 +339,12 @@ fn read_local_text(_app: &AppHandle) -> Result<String, String> {
             Err(e) => Err(fail(0, e)),
         }
     }
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "linux"))]
     {
         use tauri_plugin_clipboard_manager::ClipboardExt;
         Ok(_app.clipboard().read_text().unwrap_or_default())
     }
-    #[cfg(not(any(windows, target_os = "android")))]
+    #[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
     Err(fail(0, "no clipboard here"))
 }
 
@@ -613,6 +646,20 @@ pub fn show_in_folder(path: String) -> Result<(), String> {
         return Err(fail(0, "that file is no longer there"));
     }
     std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn().map_err(|e| fail(0, e))?;
+    Ok(())
+}
+
+/// Opens the file manager at the folder a saved file is in. (Selecting the
+/// file itself has no one way that every Linux desktop understands.)
+#[cfg(all(desktop, not(windows)))]
+#[tauri::command]
+pub fn show_in_folder(path: String) -> Result<(), String> {
+    let path = std::path::PathBuf::from(path);
+    if !path.exists() {
+        return Err(fail(0, "that file is no longer there"));
+    }
+    let folder = if path.is_dir() { path.as_path() } else { path.parent().unwrap_or(std::path::Path::new("/")) };
+    std::process::Command::new("xdg-open").arg(folder).spawn().map_err(|e| fail(0, e))?;
     Ok(())
 }
 

@@ -189,7 +189,7 @@ async function render() {
     actions.append(go);
     // Locking is part of controlling: a view-only pairing can't ask for it.
     if (h.perms.control) {
-      const what = s?.os === 'android' ? 'phone' : 'PC';
+      const what = s?.os === 'android' ? 'phone' : s?.os === 'linux' ? 'computer' : 'PC';
       const lock = Object.assign(document.createElement('button'), {
         className: 'ghost icon' + (locks ? ' on' : ''), innerHTML: ico('lock'),
         title: locks ? `Lock on exit is on: this ${what} locks when you disconnect, or if the connection is lost. Press to turn it off.`
@@ -324,7 +324,7 @@ function pickNear(h) {
   const step = $('step1');
   step.textContent = '';
   step.append(Object.assign(document.createElement('b'), { textContent: `On ${h.name}` }),
-    `, open OwnDesk and choose ${h.os === 'android' ? 'This phone' : 'This PC'}, then Pair a device. It shows a QR code.`);
+    `, open OwnDesk and choose ${h.os === 'android' ? 'This phone' : h.os === 'linux' ? 'This computer' : 'This PC'}, then Pair a device. It shows a QR code.`);
 }
 async function searchNear() {
   $('nearstate').textContent = 'Searching…';
@@ -345,7 +345,7 @@ function showNear(found) {
     b.className = 'way';
     b.dataset.address = h.address;
     const note = h.saved ? (h.saved === h.name ? 'Already added' : `Already added as ${h.saved}`) : h.own ? 'This device'
-      : `${h.address} · ${h.os === 'android' ? 'Android phone' : 'Windows PC'}`;
+      : `${h.address} · ${h.os === 'android' ? 'Android phone' : h.os === 'linux' ? 'Linux computer' : 'Windows PC'}`;
     b.innerHTML = `<span class="wi">${ico(h.os === 'android' ? 'phone' : 'monitor')}</span><span></span>`;
     b.lastElementChild.append(h.name, Object.assign(document.createElement('small'), { textContent: note }));
     if (h.saved || h.own) b.disabled = true; else b.onclick = () => pickNear(h);
@@ -382,15 +382,22 @@ document.addEventListener('paste', e => {
   }
 });
 
-// On a phone: the phone's own host (phone.html).
-if (phone) {
+// On a phone: the phone's own host (phone.html). A Linux computer has the
+// same host, in the app, and the same page for it.
+const computer = /Linux/.test(navigator.userAgent) && !phone;
+if (computer) {
+  $('thisphone').querySelector('h2').textContent = 'This computer';
+  $('phonecard').querySelector('b').textContent = 'Let your other devices control this computer';
+  $('phonecard').querySelector('use').setAttribute('href', '#i-monitor');
+}
+if (phone || computer) {
   $('thisphone').hidden = false;
   $('phonecard').onclick = () => { location.href = 'phone.html'; };
   $('phonecard').onkeydown = e => { if (e.key === 'Enter') location.href = 'phone.html'; };
   invoke('phone_host_status').then(s => {
     $('phonesub').textContent = s.running
       ? `On · ${s.devices === 1 ? '1 paired device' : `${s.devices} paired devices`}`
-      : 'Off. Tap to set it up.';
+      : computer ? 'Off. Open to set it up.' : 'Off. Tap to set it up.';
   }).catch(() => {});
 }
 
@@ -439,7 +446,7 @@ $('upgo').onclick = async () => {
   $('upnotes').textContent = 'Downloading…';
   try {
     await invoke('update_install');
-    $('upnotes').textContent = phone ? 'Android is asking to install the update.' : 'Installing. Windows will ask for administrator approval, then OwnDesk reopens.';
+    $('upnotes').textContent = phone ? 'Android is asking to install the update.' : computer ? 'Installing. If this computer asks for your password, give it, and OwnDesk reopens.' : 'Installing. Windows will ask for administrator approval, then OwnDesk reopens.';
   } catch (e) {
     $('upnotes').textContent = why(e);
     $('uplater').hidden = false;

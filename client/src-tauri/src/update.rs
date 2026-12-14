@@ -10,6 +10,9 @@
 //!
 //! Windows runs the new installer (Windows asks for administrator approval).
 //! Android hands the new APK to the system installer, which asks first.
+//! Linux has two kinds of build, and each updates its own way: an AppImage
+//! is one file, replaced where it is; a .deb is installed with `dpkg`, which
+//! asks for an administrator's password (through polkit).
 //!
 //! A build without a key (an empty `update-key.txt`) has no updater.
 
@@ -28,12 +31,19 @@ const RELEASES: &str = "https://github.com/benmprojects/owndesk/releases/latest/
 /// The release signing key's public half (base64 of the 32 bytes), or empty.
 const KEY: &str = include_str!("../update-key.txt");
 
-#[cfg(windows)]
-const PLATFORM: &str = "windows-x64";
-#[cfg(target_os = "android")]
-const PLATFORM: &str = "android-arm64";
-#[cfg(not(any(windows, target_os = "android")))]
-const PLATFORM: &str = "none";
+/// Which of a release's files is this device's.
+fn platform() -> &'static str {
+    if cfg!(windows) {
+        "windows-x64"
+    } else if cfg!(target_os = "android") {
+        "android-arm64"
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        // An AppImage says where it is; anything else was installed from the .deb.
+        if std::env::var_os("APPIMAGE").is_some() { "linux-x64-appimage" } else { "linux-x64-deb" }
+    } else {
+        "none"
+    }
+}
 
 /// The manifest and its signature are small; a file is an installer.
 const MAX_MANIFEST: u64 = 256 << 10;
@@ -163,7 +173,7 @@ pub async fn update_check() -> Result<Value, String> {
         .await
         .map_err(|e| e.to_string())?
         .map_err(err)?;
-    let file = latest.files.get(PLATFORM);
+    let file = latest.files.get(platform());
     let available = newer(&latest.version, current) && file.is_some();
     Ok(json!({
         "current": current,
@@ -197,11 +207,17 @@ pub async fn update_install(app: AppHandle) -> Result<Value, String> {
         if !newer(&latest.version, env!("CARGO_PKG_VERSION")) {
             bail!("OwnDesk is already up to date");
         }
-        let file = latest.files.get(PLATFORM).ok_or_else(|| anyhow!("this release has no build for this device"))?;
+        let file = latest.files.get(platform()).ok_or_else(|| anyhow!("this release has no build for this device"))?;
         if !file.url.starts_with("https://") {
             bail!("the update's address is not secure");
         }
-        let name = if cfg!(windows) { format!("OwnDesk_{}.msi", latest.version) } else { format!("OwnDesk_{}.apk", latest.version) };
+        let ending = match platform() {
+            "windows-x64" => "msi",
+            "linux-x64-appimage" => "AppImage",
+            "linux-x64-deb" => "deb",
+            _ => "apk",
+        };
+        let name = format!("OwnDesk_{}.{ending}", latest.version);
         let path = dir.join(name);
         let mut last = 0u64;
         download(file, &path, |done, total| {
@@ -252,7 +268,47 @@ fn install(_app: &AppHandle, installer: &Path) -> Result<()> {
     }
 }
 
-#[cfg(not(any(windows, target_os = "android")))]
+/// Linux. An AppImage is one file: the new one takes the old one's place and
+/// is started. A .deb goes to `dpkg` through `pkexec`, which asks for an
+/// administrator's password in the desktop's own dialog; the app reopens when
+/// that has worked, and stays as it is if the password is not given.
+#[cfg(target_os = "linux")]
+fn install(app: &AppHandle, installer: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let reopen = |app: &AppHandle, program: &Path| {
+        let _ = std::process::Command::new(program).spawn();
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            app.exit(0);
+        });
+    };
+    if let Some(running) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
+        // Beside the old file first, so the swap is one step on one disk.
+        let fresh = running.with_extension("AppImage.new");
+        std::fs::copy(installer, &fresh).with_context(|| format!("could not write beside {}", running.display()))?;
+        std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::rename(&fresh, &running).with_context(|| format!("could not replace {}", running.display()))?;
+        let _ = std::fs::remove_file(installer);
+        reopen(app, &running);
+        return Ok(());
+    }
+    let has_pkexec = std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("pkexec").is_file()));
+    if !has_pkexec {
+        bail!("The update is saved as {0}. Install it with: sudo dpkg -i {0}", installer.display());
+    }
+    let (app, installer, again) = (app.clone(), installer.to_path_buf(), std::env::current_exe()?);
+    std::thread::spawn(move || {
+        let installed = std::process::Command::new("pkexec").arg("dpkg").arg("-i").arg(&installer).status();
+        if installed.is_ok_and(|status| status.success()) {
+            let _ = std::fs::remove_file(&installer);
+            reopen(&app, &again);
+        }
+    });
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
 fn install(_app: &AppHandle, _installer: &Path) -> Result<()> {
     bail!("updates are not available on this platform")
 }
