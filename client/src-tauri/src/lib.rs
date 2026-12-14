@@ -507,7 +507,6 @@ fn decode_qr(request: tauri::ipc::Request<'_>) -> Result<Option<String>, String>
     Ok(None)
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// Linux: the web view decodes video through GStreamer, and it takes a
 /// graphics-card decoder whenever one is registered, whether or not it works
 /// on this machine (NVIDIA's under WSL, VA-API with no driver behind it). One
@@ -528,6 +527,7 @@ fn prefer_software_decoding() {
     unsafe { std::env::set_var("GST_PLUGIN_FEATURE_RANK", NOT_THESE) };
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "linux")]
     prefer_software_decoding();
