@@ -4,7 +4,7 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
-## Unreleased
+## 0.4.13 (15/12/2026)
 
 - **A smaller phone-host notification.** It is one short line now, not an
   expanded block; while the phone is company-locked it reads just "OwnDesk",
