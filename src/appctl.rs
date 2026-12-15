@@ -156,6 +156,15 @@ fn handle(request: &Value) -> Result<Value> {
             audit::record(Event::Changed, "rendezvous server removed");
             Ok(json!({}))
         }
+        "tailscale-cert" => {
+            if flag("on", true) {
+                let info = crate::tailcert::turn_on()?;
+                Ok(json!({ "address": info.address(service::HELPER_PORT) }))
+            } else {
+                crate::tailcert::turn_off()?;
+                Ok(json!({}))
+            }
+        }
         other => bail!("unknown request \"{other}\""),
     }
 }
@@ -340,7 +349,7 @@ fn remove_self(me: &Path, dir: &Path) -> Result<()> {
 
 // ── status for the app ──────────────────────────────────────────────────────
 
-fn public_dir() -> PathBuf {
+pub(crate) fn public_dir() -> PathBuf {
     let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
     PathBuf::from(base).join("owndesk-public")
 }
@@ -379,6 +388,7 @@ pub async fn publish_status(fingerprint: String, port: u16) {
             "devices": devices,
             "rendezvous": { "url": rendezvous::load().map(|s| s.url), "status": rendezvous::status() },
             "discovery": { "visible": crate::discovery::visible(), "listening": crate::discovery::listening(), "port": crate::discovery::PORT },
+            "tailscale_https": crate::tailcert::public_status(port),
             "managed": managed(),
         })
         .to_string();

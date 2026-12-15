@@ -49,6 +49,12 @@ pub mod consent;
 /// This computer's own side on Linux, where a phone has its Android side.
 #[cfg(target_os = "linux")]
 pub mod linuxside;
+/// Linux: the screen and input of a Wayland desktop, through its portal.
+#[cfg(target_os = "linux")]
+pub mod linuxportal;
+/// Linux: what this computer plays, for the viewer to hear.
+#[cfg(target_os = "linux")]
+pub mod linuxsound;
 pub mod server;
 /// The company lock: IT's settings, behind an admin PIN.
 pub mod lock;
@@ -64,3 +70,9 @@ pub fn proxied_owners() -> Vec<String> {
 }
 
 pub async fn end_proxied(_device: Option<&str>, _except: Option<&str>) {}
+
+/// A phone can't be woken over the network, so it never says how. (A Linux
+/// computer could be, but its host doesn't say either, yet.)
+pub fn wake_addresses() -> Vec<serde_json::Value> {
+    Vec::new()
+}

@@ -64,6 +64,16 @@
       <button id="visbtn" hidden></button>
     </div>
   </section>
+  <section class="card section" id="tsweb" hidden>
+    <h2>In a browser over Tailscale</h2>
+    <p class="lead">A browser can open this PC at its Tailscale name with a certificate it trusts: no warning to click through, and nobody in the middle can pretend to be this PC. The app doesn’t need this. Tailscale’s certificates are listed publicly, so turning this on makes this PC’s Tailscale name public. Nothing else about it.</p>
+    <div class="check">
+      <svg class="i"><use href="#i-shield"/></svg>
+      <div class="grow"><b id="tstitle">Checking…</b><span id="tstext"></span></div>
+      <button id="tsbtn" hidden></button>
+    </div>
+    <div id="tsmsg" class="bad"></div>
+  </section>
   <section class="card section" id="away">
     <h2>Away from home</h2>
     <p class="lead">With your own rendezvous server, paired devices reach this PC from any network, without Tailscale. The server only passes encrypted data along; it can't see or control anything.</p>
@@ -182,6 +192,7 @@ function show(s) {
   $('fp').title = fp;
   $('ver').textContent = host.version + (host.version !== s.app_version ? ` (the app is ${s.app_version})` : '');
   showNear(host.discovery);
+  showTailscale(host.tailscale_https);
   showAway(host.rendezvous || {}, s.offers || []);
   showDevices(host.devices);
 }
@@ -200,6 +211,27 @@ function showNear(d) {
   $('visbtn').textContent = d.visible ? 'Hide this PC' : 'Let devices find it';
 }
 $('visbtn').onclick = () => change({ do: 'discovery', on: !status?.host?.discovery?.visible });
+
+// Whether browsers get a certificate from Tailscale. Shown when Tailscale is
+// installed (or it is on); an older host says nothing and it stays away.
+const tsSay = (text, kind) => { $('tsmsg').textContent = kind === 'bad' ? text : ''; if (kind !== 'bad' && text) $('tstext').textContent = text; };
+function showTailscale(t) {
+  $('tsweb').hidden = !t || !(t.available || t.on);
+  if ($('tsweb').hidden) return;
+  const days = t.expires ? Math.max(0, Math.floor((t.expires - Date.now() / 1000) / 86400)) : 0;
+  $('tstitle').textContent = !t.on ? 'Off' : t.address ? `On: ${t.address}` : 'On, but no certificate yet';
+  $('tstext').textContent = !t.on ? 'Browsers warn about this PC’s certificate. The app checks it itself.'
+    : t.problem ? `${t.address ? 'Renewing' : 'Getting a certificate'} didn’t work: ${t.problem.replace(/\.$/, '')}.` + (t.address ? ` The certificate has ${days} days left.` : '')
+    : `Open that address in a browser on your tailnet. The certificate has ${days} days left and is renewed automatically.`;
+  $('tstext').className = t.on && t.problem ? 'warn' : '';
+  $('tsbtn').hidden = false;
+  $('tsbtn').textContent = t.on ? 'Turn off' : 'Turn on';
+}
+$('tsbtn').onclick = () => {
+  const on = !!status?.host?.tailscale_https?.on;
+  if (!on && !confirm('Get a certificate from Tailscale?\n\nTailscale’s certificates are published in public logs, so this PC’s Tailscale name (like pc-name.tailnet-name.ts.net) becomes public, for good. Its address and everything else stay private.')) return;
+  change({ do: 'tailscale-cert', on: !on }, tsSay);
+};
 
 async function refresh() {
   if (busy) return;

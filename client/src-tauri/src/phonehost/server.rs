@@ -149,7 +149,7 @@ fn start() -> Result<(), String> {
     if crate::keystore::sdk().unwrap_or(0) < 30 {
         return Err("This phone needs Android 11 or later to be controlled.".into());
     }
-    // A screen OwnDesk can show and work: X11, for now.
+    // A screen OwnDesk can show and work: X11, or Wayland through its portal.
     #[cfg(target_os = "linux")]
     super::linuxside::usable()?;
     setup();

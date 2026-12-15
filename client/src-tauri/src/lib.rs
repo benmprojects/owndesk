@@ -32,6 +32,11 @@ mod thispc;
 mod thispc;
 mod transfer;
 mod update;
+/// Waking a sleeping PC.
+mod wake;
+/// The wake-up packet, shared with the PC host.
+#[path = "../../../src/wol.rs"]
+mod wol;
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -223,6 +228,8 @@ struct HostView {
     last_connected: Option<u64>,
     /// The host's rendezvous server (its address only, never the key).
     rendezvous: Option<String>,
+    /// Whether the host has said how to wake it from sleep.
+    wakeable: bool,
 }
 
 impl From<Host> for HostView {
@@ -236,6 +243,7 @@ impl From<Host> for HostView {
             perms: h.perms,
             last_connected: h.last_connected,
             rendezvous: h.rendezvous.map(|r| r.url),
+            wakeable: !h.wake.is_empty(),
         }
     }
 }
@@ -345,6 +353,7 @@ async fn pair(link: String, device_name: String) -> Result<HostView, String> {
                     // The host's own word on its server wins over the link's.
                     rendezvous: data.get("rendezvous").and_then(store::Rendezvous::from_reply).or(from_link),
                     os: None,
+                    wake: Vec::new(),
                 };
                 let paired = host.clone();
                 store::change_hosts(|hosts| {
@@ -417,6 +426,12 @@ async fn sign_in_to(host: &Host) -> Result<Value, String> {
             if let Some(server) = data.get("rendezvous") {
                 h.rendezvous = store::Rendezvous::from_reply(server);
             }
+            // How to wake it from sleep: kept for when it is asleep. Said by
+            // every host that can be woken; one that says nothing keeps what
+            // it said before.
+            if let Some(said) = data.get("wake").and_then(Value::as_array) {
+                h.wake = wake::from_reply(said);
+            }
         });
         return Ok(json!({ "name": data["name"], "perms": data["perms"], "host": host.name, "away": away }));
     }
@@ -437,12 +452,17 @@ async fn host_request(host_id: String, method: String, path: String, body: Optio
         return Err(fail(400, "not an OwnDesk API call"));
     }
     let host = store::find_host(&host_id).map_err(err0)?;
+    call(&host, &method, &path, body.as_ref()).await
+}
+
+/// One API call to a host, signed in (again, once, if the session lapsed).
+async fn call(host: &Host, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
     for attempt in 0..2 {
         if session(&host.id).is_none() {
-            sign_in_to(&host).await?;
+            sign_in_to(host).await?;
         }
         let (token, address) = session(&host.id).ok_or_else(|| fail(401, "not signed in"))?;
-        let reply = net::request(&address, host.port, &host.id, &method, &path, Some(&token), body.as_ref(), Duration::from_secs(25))
+        let reply = net::request(&address, host.port, &host.id, method, path, Some(&token), body, Duration::from_secs(25))
             .await
             .map_err(err0)?;
         match reply.status {
@@ -580,6 +600,7 @@ pub fn run() {
         rename_host,
         forget_host,
         decode_qr,
+        wake::wake,
         appwindow::open_app_window,
         appwindow::fit_app_window,
         appwindow::set_app_title,
@@ -652,6 +673,7 @@ pub fn run() {
         rename_host,
         forget_host,
         decode_qr,
+        wake::wake,
         transfer::clip_watch,
         transfer::clip_unwatch,
         transfer::clip_send,

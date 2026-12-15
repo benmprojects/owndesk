@@ -97,7 +97,7 @@ fn sources() -> Vec<(Ipv4Addr, Option<Ipv4Addr>)> {
     own().map(|address| (address, None)).into_iter().collect()
 }
 
-async fn own_sources() -> Vec<(Ipv4Addr, Option<Ipv4Addr>)> {
+pub(crate) async fn own_sources() -> Vec<(Ipv4Addr, Option<Ipv4Addr>)> {
     // Off the async threads: on Android this asks the phone, which answers
     // on its UI thread.
     tauri::async_runtime::spawn_blocking(sources).await.unwrap_or_default()

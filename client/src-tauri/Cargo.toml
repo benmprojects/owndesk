@@ -54,6 +54,13 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cr
 # and the picture as H.264, with the encoder the PC host falls back to.
 x11rb = { version = "0.13", features = ["xtest", "xfixes"] }
 openh264 = "0.9"
+# Its sound (PulseAudio or PipeWire, made into Opus) and, on Wayland, its
+# screen (PipeWire), through the GStreamer the web view already uses: the
+# same glib as Tauri's GTK, so it must move with it.
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+# Wayland: the desktop's own screen sharing and remote control (the portal).
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "remote_desktop", "screencast"] }
 # Copied text, to and from the device being controlled.
 tauri-plugin-clipboard-manager = "2"
 

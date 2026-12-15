@@ -55,14 +55,14 @@
 
   <section class="card section" id="oncomputer" hidden>
     <h2>What it shows</h2>
-    <p class="lead">The desktop you are signed in to, every monitor together, for as long as OwnDesk is open here. Not the lock screen, and not another person's session.</p>
+    <p class="lead">The desktop you are signed in to, for as long as OwnDesk is open here. Not the lock screen, and not another person's session.</p>
     <div class="check">
       <svg class="i"><use href="#i-eye"/></svg>
-      <div class="grow"><b>X11 desktops only, so far</b><span>On a Wayland desktop OwnDesk can't see or work the screen, and says so when you turn this on. Choose an Xorg or X11 session when you sign in, if your desktop offers one.</span></div>
+      <div class="grow"><b>On Wayland, allow it here once</b><span>On an X11 desktop OwnDesk shows every monitor together. On a Wayland desktop (GNOME, KDE Plasma) the desktop asks first: the first time a device connects, someone at this computer has to choose the screen to share and allow remote control (on GNOME, switch on Allow Remote Interaction). After that the desktop remembers, if it can; some ask every time.</span></div>
     </div>
     <div class="check">
       <svg class="i"><use href="#i-volume"/></svg>
-      <div class="grow"><b>No sound yet</b><span>The picture, the mouse and keyboard, copied text and files sent here all work. Sound from this computer does not reach the other device yet.</span></div>
+      <div class="grow"><b>Sound</b><span>What this computer plays reaches the other device when it turns Sound on. The picture, the mouse and keyboard, copied text and files sent here all work too.</span></div>
     </div>
   </section>
 

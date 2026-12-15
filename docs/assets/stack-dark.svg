@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 554" width="900" height="554" role="img" aria-labelledby="t d">
+<title id="t">What OwnDesk is built with</title>
+<desc id="d">Each host captures with its platform's own interfaces and encodes H.264; the app is Tauri 2 on every platform; everything meets in one viewer page over WebRTC, with HTTPS pinned to each host's certificate.</desc>
+<defs>
+<style>
+  .s { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+<filter id="sh" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="rgba(0,0,0,.45)" flood-opacity="1"/></filter>
+</defs>
+<rect width="900" height="554" rx="16" fill="#0e1116"/>
+<text x="40" y="42" class="s" font-size="11" font-weight="700" fill="#6c7885" text-anchor="start" letter-spacing="1.5">WHAT IT'S BUILT WITH</text>
+<rect x="30" y="58" width="840" height="86" rx="12" fill="#161b22" stroke="#262e39"/>
+<text x="50" y="96" class="s" font-size="15" font-weight="700" fill="#e7ecf1" text-anchor="start" >Windows host</text>
+<text x="50" y="116" class="s" font-size="11.5" font-weight="400" fill="#9aa6b3" text-anchor="start" >Rust · a Windows service</text>
+<rect x="230.0" y="70" width="203.3" height="62" rx="8" fill="#1c222b"/>
+<text x="242.0" y="90" class="s" font-size="9.5" font-weight="700" fill="#6c7885" text-anchor="start" letter-spacing="1">PICTURE</text>
+<text x="242.0" y="108" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >Windows.Graphics.Capture ·</text>
+<text x="242.0" y="123" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >DXGI</text>
+<rect x="441.3" y="70" width="203.3" height="62" rx="8" fill="#1c222b"/>
+<text x="453.33333333333337" y="90" class="s" font-size="9.5" font-weight="700" fill="#6c7885" text-anchor="start" letter-spacing="1">VIDEO</text>
+<text x="453.33333333333337" y="108" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >H.264: graphics card (Media</text>
+<text x="453.33333333333337" y="123" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >Foundation), else OpenH264</text>
+<rect x="652.7" y="70" width="203.3" height="62" rx="8" fill="#1c222b"/>
+<text x="664.6666666666667" y="90" class="s" font-size="9.5" font-weight="700" fill="#6c7885" text-anchor="start" letter-spacing="1">SOUND</text>
+<text x="664.6666666666667" y="108" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >WASAPI → Opus</text>
+<rect x="30" y="156" width="840" height="86" rx="12" fill="#161b22" stroke="#262e39"/>
+<text x="50" y="194" class="s" font-size="15" font-weight="700" fill="#e7ecf1" text-anchor="start" >Android host</text>
+<text x="50" y="214" class="s" font-size="11.5" font-weight="400" fill="#9aa6b3" text-anchor="start" >in the app · Kotlin + Rust</text>
+<rect x="230.0" y="168" width="203.3" height="62" rx="8" fill="#1c222b"/>
+<text x="242.0" y="188" class="s" font-size="9.5" font-weight="700" fill="#6c7885" text-anchor="start" letter-spacing="1">PICTURE</text>
+<text x="242.0" y="206" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >MediaProjection ·</text>
+<text x="242.0" y="221" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >Accessibility</text>
+<rect x="441.3" y="168" width="203.3" height="62" rx="8" fill="#1c222b"/>
+<text x="453.33333333333337" y="188" class="s" font-size="9.5" font-weight="700" fill="#6c7885" text-anchor="start" letter-spacing="1">VIDEO</text>
+<text x="453.33333333333337" y="206" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >H.264 by MediaCodec</text>
+<rect x="652.7" y="168" width="203.3" height="62" rx="8" fill="#1c222b"/>
+<text x="664.6666666666667" y="188" class="s" font-size="9.5" font-weight="700" fill="#6c7885" text-anchor="start" letter-spacing="1">CONTROL</text>
+<text x="664.6666666666667" y="206" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >Accessibility gestures and</text>
+<text x="664.6666666666667" y="221" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >keys</text>
+<rect x="30" y="254" width="840" height="86" rx="12" fill="#161b22" stroke="#262e39"/>
+<text x="50" y="292" class="s" font-size="15" font-weight="700" fill="#e7ecf1" text-anchor="start" >Linux host</text>
+<text x="50" y="312" class="s" font-size="11.5" font-weight="400" fill="#9aa6b3" text-anchor="start" >in the app · Rust</text>
+<rect x="230.0" y="266" width="150.5" height="62" rx="8" fill="#1c222b"/>
+<text x="242.0" y="286" class="s" font-size="9.5" font-weight="700" fill="#6c7885" text-anchor="start" letter-spacing="1">PICTURE</text>
+<text x="242.0" y="304" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >X11, or Wayland via</text>
+<text x="242.0" y="319" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >portal + PipeWire</text>
+<rect x="388.5" y="266" width="150.5" height="62" rx="8" fill="#1c222b"/>
+<text x="400.5" y="286" class="s" font-size="9.5" font-weight="700" fill="#6c7885" text-anchor="start" letter-spacing="1">VIDEO</text>
+<text x="400.5" y="304" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >H.264 by OpenH264</text>
+<rect x="547.0" y="266" width="150.5" height="62" rx="8" fill="#1c222b"/>
+<text x="559.0" y="286" class="s" font-size="9.5" font-weight="700" fill="#6c7885" text-anchor="start" letter-spacing="1">CONTROL</text>
+<text x="559.0" y="304" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >XTEST, or the portal</text>
+<rect x="705.5" y="266" width="150.5" height="62" rx="8" fill="#1c222b"/>
+<text x="717.5" y="286" class="s" font-size="9.5" font-weight="700" fill="#6c7885" text-anchor="start" letter-spacing="1">SOUND</text>
+<text x="717.5" y="304" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >PulseAudio / PipeWire</text>
+<text x="717.5" y="319" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >→ Opus</text>
+<rect x="30" y="352" width="840" height="86" rx="12" fill="#161b22" stroke="#262e39"/>
+<text x="50" y="390" class="s" font-size="15" font-weight="700" fill="#e7ecf1" text-anchor="start" >The app</text>
+<text x="50" y="410" class="s" font-size="11.5" font-weight="400" fill="#9aa6b3" text-anchor="start" >Tauri 2</text>
+<rect x="230.0" y="364" width="203.3" height="62" rx="8" fill="#1c222b"/>
+<text x="242.0" y="384" class="s" font-size="9.5" font-weight="700" fill="#6c7885" text-anchor="start" letter-spacing="1">WINDOWS</text>
+<text x="242.0" y="402" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >WebView2</text>
+<rect x="441.3" y="364" width="203.3" height="62" rx="8" fill="#1c222b"/>
+<text x="453.33333333333337" y="384" class="s" font-size="9.5" font-weight="700" fill="#6c7885" text-anchor="start" letter-spacing="1">ANDROID</text>
+<text x="453.33333333333337" y="402" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >Android WebView</text>
+<rect x="652.7" y="364" width="203.3" height="62" rx="8" fill="#1c222b"/>
+<text x="664.6666666666667" y="384" class="s" font-size="9.5" font-weight="700" fill="#6c7885" text-anchor="start" letter-spacing="1">LINUX</text>
+<text x="664.6666666666667" y="402" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >WebKitGTK + its own WebRTC</text>
+<text x="664.6666666666667" y="417" class="s" font-size="11.5" font-weight="600" fill="#e7ecf1" text-anchor="start" >peer</text>
+<rect x="30" y="450" width="840" height="64" rx="12" fill="#172a42" stroke="#4c97f5" stroke-opacity=".45"/>
+<text x="50" y="477" class="s" font-size="13.5" font-weight="700" fill="#e7ecf1" text-anchor="start" >Shared by all of them</text>
+<text x="50" y="496" class="s" font-size="11.5" font-weight="400" fill="#9aa6b3" text-anchor="start" >one viewer page (also served to browsers) · WebRTC (webrtc-rs) · HTTPS (rustls) pinned to each host</text>
+<text x="850" y="477" class="s" font-size="11.5" font-weight="600" fill="#7db5ff" text-anchor="end" >Ed25519 device keys</text>
+<text x="850" y="496" class="s" font-size="11.5" font-weight="600" fill="#7db5ff" text-anchor="end" >Opus sound · audit log</text>
+</svg>

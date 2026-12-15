@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 470" width="900" height="470" role="img" aria-labelledby="t d">
+<title id="t">How OwnDesk devices reach each other</title>
+<desc id="d">Your devices connect straight to your hosts over the same network or Tailscale. Away from both, an optional rendezvous server on your own Cloudflare account joins them, passing only encrypted data. There is no OwnDesk account or cloud service.</desc>
+<defs>
+<style>
+  .s { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  
+  @keyframes flow { from { stroke-dashoffset: 20; } to { stroke-dashoffset: 0; } }
+  .flow { animation: flow 1s linear infinite; }
+
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+</style>
+<filter id="sh" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="4" stdDeviation="8" flood-color="rgba(0,0,0,.45)" flood-opacity="1"/></filter>
+</defs>
+<rect width="900" height="470" rx="16" fill="#0e1116"/>
+<text x="40" y="42" class="s" font-size="11" font-weight="700" fill="#6c7885" text-anchor="start" letter-spacing="1.5">YOUR DEVICES</text>
+<text x="860" y="42" class="s" font-size="11" font-weight="700" fill="#6c7885" text-anchor="end" letter-spacing="1.5">HOSTS (BEING CONTROLLED)</text>
+<g filter="url(#sh)"><rect x="30" y="58" width="220" height="74" rx="12" fill="#161b22" stroke="#262e39"/></g>
+<rect x="30" y="70" width="4" height="50" rx="2" fill="#4c97f5"/>
+<text x="48" y="83" class="s" font-size="13.5" font-weight="700" fill="#e7ecf1" text-anchor="start" >OwnDesk app</text>
+<text x="48" y="102" class="s" font-size="11.5" font-weight="400" fill="#9aa6b3" text-anchor="start" >Windows, Android, Linux</text>
+<text x="48" y="118" class="s" font-size="11.5" font-weight="400" fill="#9aa6b3" text-anchor="start" >checks the host's certificate</text>
+<g filter="url(#sh)"><rect x="30" y="146" width="220" height="74" rx="12" fill="#161b22" stroke="#262e39"/></g>
+<rect x="30" y="158" width="4" height="50" rx="2" fill="#4c97f5"/>
+<text x="48" y="171" class="s" font-size="13.5" font-weight="700" fill="#e7ecf1" text-anchor="start" >A browser</text>
+<text x="48" y="190" class="s" font-size="11.5" font-weight="400" fill="#9aa6b3" text-anchor="start" >any modern browser</text>
+<text x="48" y="206" class="s" font-size="11.5" font-weight="400" fill="#9aa6b3" text-anchor="start" >nothing to install</text>
+<g filter="url(#sh)"><rect x="650" y="58" width="220" height="66" rx="12" fill="#161b22" stroke="#262e39"/></g>
+<rect x="650" y="70" width="4" height="42" rx="2" fill="#4cc47c"/>
+<text x="668" y="83" class="s" font-size="13.5" font-weight="700" fill="#e7ecf1" text-anchor="start" >Windows PC</text>
+<text x="668" y="102" class="s" font-size="11.5" font-weight="400" fill="#9aa6b3" text-anchor="start" >a service: works at the lock screen</text>
+<g filter="url(#sh)"><rect x="650" y="136" width="220" height="66" rx="12" fill="#161b22" stroke="#262e39"/></g>
+<rect x="650" y="148" width="4" height="42" rx="2" fill="#4cc47c"/>
+<text x="668" y="161" class="s" font-size="13.5" font-weight="700" fill="#e7ecf1" text-anchor="start" >Android phone</text>
+<text x="668" y="180" class="s" font-size="11.5" font-weight="400" fill="#9aa6b3" text-anchor="start" >This phone, in the app</text>
+<g filter="url(#sh)"><rect x="650" y="214" width="220" height="66" rx="12" fill="#161b22" stroke="#262e39"/></g>
+<rect x="650" y="226" width="4" height="42" rx="2" fill="#4cc47c"/>
+<text x="668" y="239" class="s" font-size="13.5" font-weight="700" fill="#e7ecf1" text-anchor="start" >Linux computer</text>
+<text x="668" y="258" class="s" font-size="11.5" font-weight="400" fill="#9aa6b3" text-anchor="start" >This computer, in the app</text>
+<line x1="262" y1="96" x2="638" y2="96" stroke="#4c97f5" stroke-width="2.2" stroke-dasharray="7 6" class="flow"/>
+<polygon points="638,91 646,96 638,101" fill="#4c97f5"/>
+<rect x="338" y="72" width="224" height="20" rx="10" fill="#0e1116"/>
+<text x="450" y="86" class="s" font-size="12.5" font-weight="700" fill="#e7ecf1" text-anchor="middle" >Same network</text>
+<text x="450" y="114" class="s" font-size="11" font-weight="400" fill="#9aa6b3" text-anchor="middle" >found by a local search, then HTTPS pinned to the host</text>
+<line x1="262" y1="186" x2="638" y2="186" stroke="#4c97f5" stroke-width="2.2" stroke-dasharray="7 6" class="flow"/>
+<polygon points="638,181 646,186 638,191" fill="#4c97f5"/>
+<rect x="338" y="162" width="224" height="20" rx="10" fill="#0e1116"/>
+<text x="450" y="176" class="s" font-size="12.5" font-weight="700" fill="#e7ecf1" text-anchor="middle" >Tailscale</text>
+<text x="450" y="204" class="s" font-size="11" font-weight="400" fill="#9aa6b3" text-anchor="middle" >your own encrypted network, anywhere</text>
+<rect x="330" y="262" width="240" height="96" rx="14" fill="#33270f" stroke="#e2a93b" stroke-opacity=".5"/>
+<text x="450" y="286" class="s" font-size="13.5" font-weight="700" fill="#e7ecf1" text-anchor="middle" >Your rendezvous server</text>
+<text x="450" y="304" class="s" font-size="11.5" font-weight="400" fill="#9aa6b3" text-anchor="middle" >optional: a Cloudflare Worker</text>
+<text x="450" y="320" class="s" font-size="11.5" font-weight="400" fill="#9aa6b3" text-anchor="middle" >on your own account</text>
+<rect x="366.1" y="328" width="167.8" height="22" rx="11.0" fill="#161b22"/>
+<text x="450.0" y="342.96" class="s" font-size="11" font-weight="600" fill="#e2a93b" text-anchor="middle" >sees only encrypted data</text>
+<path d="M140 220 V310 H322" fill="none" stroke="#e2a93b" stroke-width="2" stroke-dasharray="7 6" class="flow"/>
+<path d="M578 310 H760 V288" fill="none" stroke="#e2a93b" stroke-width="2" stroke-dasharray="7 6" class="flow"/>
+<polygon points="755,292 760,282 765,292" fill="#e2a93b"/>
+<text x="140" y="330" class="s" font-size="11" font-weight="400" fill="#9aa6b3" text-anchor="middle" >away from home,</text>
+<text x="140" y="345" class="s" font-size="11" font-weight="400" fill="#9aa6b3" text-anchor="middle" >no Tailscale</text>
+<text x="760" y="330" class="s" font-size="11" font-weight="400" fill="#9aa6b3" text-anchor="middle" >video still goes device to device</text>
+<text x="760" y="345" class="s" font-size="11" font-weight="400" fill="#9aa6b3" text-anchor="middle" >where the networks allow it</text>
+<rect x="62.3" y="392" width="187.4" height="26" rx="13.0" fill="#161b22"/>
+<text x="156.0" y="409.14" class="s" font-size="11.5" font-weight="600" fill="#9aa6b3" text-anchor="middle" >A key pair on every device</text>
+<rect x="284.0" y="392" width="135.9" height="26" rx="13.0" fill="#161b22"/>
+<text x="352.0" y="409.14" class="s" font-size="11.5" font-weight="600" fill="#9aa6b3" text-anchor="middle" >Pairing by QR code</text>
+<rect x="467.2" y="392" width="161.7" height="26" rx="13.0" fill="#161b22"/>
+<text x="548.0" y="409.14" class="s" font-size="11.5" font-weight="600" fill="#9aa6b3" text-anchor="middle" >Permissions per device</text>
+<rect x="669.6" y="392" width="148.8" height="26" rx="13.0" fill="#161b22"/>
+<text x="744.0" y="409.14" class="s" font-size="11.5" font-weight="600" fill="#9aa6b3" text-anchor="middle" >Every session logged</text>
+<text x="450" y="448" class="s" font-size="12" font-weight="600" fill="#6c7885" text-anchor="middle" >No OwnDesk account and no OwnDesk cloud: nothing readable passes through anyone else's servers.</text>
+</svg>

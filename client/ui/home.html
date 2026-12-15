@@ -137,6 +137,8 @@ const lockKey = id => 'owndesk.lockend.' + id;
 const locksOnExit = id => { try { return localStorage.getItem(lockKey(id)) === 'on'; } catch { return false; } };
 
 const status = {};
+// PCs being woken, and what to say about each: { text, failed }.
+const waking = {};
 async function render() {
   const hosts = await invoke('list_hosts');
   hostsEl.textContent = '';
@@ -164,14 +166,17 @@ async function render() {
     info.className = 'info';
     const name = document.createElement('b'); name.textContent = h.name;
     const meta = document.createElement('div'); meta.className = 'meta';
+    // Once it answers, what was said about waking it no longer matters.
+    const wakeup = s?.online ? undefined : waking[h.id];
     meta.append(
-      !s ? chip('Checking', 'wait') : s.online ? chip(s.away ? 'Online · away from its network' : `Online · ${s.address}`, 'good') : chip('Offline', 'bad'),
+      !s ? chip('Checking', 'wait') : s.online ? chip(s.away ? 'Online · away from its network' : `Online · ${s.address}`, 'good')
+        : wakeup && !wakeup.failed ? chip('Waking', 'wait') : chip('Offline', 'bad'),
       h.perms.control ? chip('Control', '', 'pointer') : chip('View only', '', 'eye'),
       h.perms.unattended ? chip('Unattended', '', 'unlock') : chip('The PC asks first', '', 'shield'),
     );
     const locks = h.perms.control && locksOnExit(h.id);
     if (locks) meta.append(chip('Locks on exit', '', 'lock'));
-    const when = document.createElement('span'); when.className = 'when'; when.textContent = ago(h.last_connected);
+    const when = document.createElement('span'); when.className = 'when'; when.textContent = wakeup ? wakeup.text : ago(h.last_connected);
     info.append(name, meta, when);
     info.onclick = () => connect(h);
     const actions = document.createElement('div');
@@ -187,6 +192,13 @@ async function render() {
     } });
     rename.classList.add('pcedit');
     rename.setAttribute('aria-label', 'Rename'); forget.setAttribute('aria-label', 'Forget this PC');
+    // A PC that is asleep can be woken, if it has said how.
+    if (h.wakeable && s && !s.online && !(wakeup && !wakeup.failed)) {
+      const up = Object.assign(document.createElement('button'), {
+        textContent: 'Wake', title: 'Wake this PC if it is asleep (Wake-on-LAN must be turned on for it)', onclick: () => wake(h),
+      });
+      actions.append(up);
+    }
     actions.append(go);
     // Locking is part of controlling: a view-only pairing can't ask for it.
     if (h.perms.control) {
@@ -211,6 +223,32 @@ async function probeAll() {
   const hosts = await invoke('list_hosts');
   await Promise.all(hosts.map(async h => { status[h.id] = await invoke('probe', { hostId: h.id }).catch(() => ({ online: false })); }));
   render();
+}
+
+// Sends the wake-up, then keeps checking for the PC for a couple of minutes.
+async function wake(h) {
+  const asleep = () => waking[h.id] && !waking[h.id].failed;
+  waking[h.id] = { text: `Waking ${h.name}… this can take a minute.` };
+  render();
+  invoke('wake', { hostId: h.id }).then(r => {
+    if (asleep() && r.through) waking[h.id].text = `Waking ${h.name} through ${r.through}… this can take a minute.`;
+    render();
+  }).catch(e => { waking[h.id] = { text: why(e), failed: true }; render(); });
+  const until = Date.now() + 150000;
+  while (asleep() && Date.now() < until) {
+    await new Promise(done => setTimeout(done, 5000));
+    if (!asleep()) return;
+    const s = await invoke('probe', { hostId: h.id }).catch(() => ({ online: false }));
+    if (s.online) {
+      status[h.id] = s;
+      delete waking[h.id];
+      return render();
+    }
+  }
+  if (asleep()) {
+    waking[h.id] = { text: `${h.name} didn't wake up. Wake-on-LAN may be off on it, or it may be shut down rather than asleep.`, failed: true };
+    render();
+  }
 }
 
 function connect(h) {

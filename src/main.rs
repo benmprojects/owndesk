@@ -20,12 +20,16 @@ mod input;
 mod keys;
 mod library;
 mod privacy;
+mod quality;
 mod rendezvous;
 mod service;
 mod session;
 mod store;
+mod tailcert;
 mod tls;
 mod transfer;
+mod wake;
+mod wol;
 
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::OnceLock;
@@ -55,6 +59,47 @@ use serde::Deserialize;
 use webrtc::peer_connection::RTCSessionDescription;
 
 const VIEWER_HTML: &str = include_str!("../web/index.html");
+
+/// The web app manifest and icons, so a phone or tablet can add the viewer to
+/// its home screen and open it full screen (an iPhone or iPad has no OwnDesk
+/// app). Public, like the page itself: they say nothing about this PC.
+const MANIFEST: &str = r##"{
+  "name": "OwnDesk",
+  "short_name": "OwnDesk",
+  "description": "Use this PC's apps from here.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0e1116",
+  "theme_color": "#0e1116",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
+"##;
+const ICONS: [(&str, &[u8]); 4] = [
+    ("/icon-192.png", include_bytes!("../web/icon-192.png")),
+    ("/icon-512.png", include_bytes!("../web/icon-512.png")),
+    ("/icon-maskable-512.png", include_bytes!("../web/icon-maskable-512.png")),
+    ("/apple-touch-icon.png", include_bytes!("../web/apple-touch-icon.png")),
+];
+
+async fn manifest() -> impl IntoResponse {
+    ([(header::CONTENT_TYPE, "application/manifest+json"), (header::CACHE_CONTROL, "max-age=3600")], MANIFEST)
+}
+
+fn web_app_routes(mut router: Router) -> Router {
+    router = router.route("/viewer.webmanifest", get(manifest));
+    for (path, bytes) in ICONS {
+        router = router.route(
+            path,
+            get(move || async move { ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], bytes) }),
+        );
+    }
+    router
+}
 const DEFAULT_PORT: u16 = 8080;
 
 /// In the window helper: the internal key the LocalSystem helper presents.
@@ -542,6 +587,7 @@ async fn proxy_window_session(
     offer: RTCSessionDescription,
     device: &store::Device,
     ice: Vec<rendezvous::IceServer>,
+    quality: quality::Quality,
 ) -> Response {
     let Some(key) = INTERNAL_KEY.get() else {
         return (StatusCode::SERVICE_UNAVAILABLE, "app windows are not available on this host").into_response();
@@ -557,6 +603,7 @@ async fn proxy_window_session(
     session::end_others(&device.id, "Another device connected to this PC.");
     let request = serde_json::json!({
         "id": id, "offer": offer, "name": device.name, "device": device.id, "control": device.perms.control, "ice": ice,
+        "quality": quality.name(),
     });
     let body = match serde_json::to_vec(&request) {
         Ok(body) => body,
@@ -663,6 +710,10 @@ struct SessionRequest {
     #[serde(default)]
     kind: Option<String>,
     offer: RTCSessionDescription,
+    /// Picture quality: "saver", "balanced" or "best". Older viewers leave
+    /// it out, and a name this host doesn't know means Balanced.
+    #[serde(default)]
+    quality: Option<String>,
 }
 
 /// Starts a session for a signed-in device.
@@ -675,9 +726,10 @@ async fn start_session(
     // A device that came through the rendezvous server is on another network:
     // the video needs STUN to find a direct path, or the relay if there is none.
     let ice = if route == tls::Route::Rendezvous { rendezvous::ice_servers().await } else { Vec::new() };
+    let quality = quality::Quality::from_request(request.quality.as_deref());
     // Under the service, an app window is streamed by the window helper.
     if mode() == Mode::Desktop && request.kind.as_deref() == Some("window") {
-        return proxy_window_session(request.id, request.offer, &device, ice).await;
+        return proxy_window_session(request.id, request.offer, &device, ice, quality).await;
     }
     println!("session for \"{}\" from {}{}", device.name, peer.ip(), route.note());
     if mode() == Mode::Desktop {
@@ -685,7 +737,7 @@ async fn start_session(
         end_proxied(None, Some(&device.id)).await;
     }
     let owner = session::Owner { device_id: device.id, name: device.name, control: device.perms.control, audit: true };
-    begin(request.id, request.offer, owner, ice).await
+    begin(request.id, request.offer, owner, ice, quality).await
 }
 
 #[derive(Deserialize)]
@@ -704,6 +756,9 @@ struct InternalSessionRequest {
     /// STUN and TURN servers, when the device came through the rendezvous server.
     #[serde(default)]
     ice: Vec<rendezvous::IceServer>,
+    /// The viewer's picture quality, passed on.
+    #[serde(default)]
+    quality: Option<String>,
 }
 
 fn yes() -> bool {
@@ -718,10 +773,17 @@ async fn start_session_internal(headers: HeaderMap, Json(request): Json<Internal
     let name = store::clean_name(request.name.as_deref().unwrap_or("A remote device"));
     let device_id = store::clean_name(request.device.as_deref().unwrap_or("internal"));
     let owner = session::Owner { device_id, name, control: request.control, audit: false };
-    begin(request.id, request.offer, owner, request.ice).await
+    let quality = quality::Quality::from_request(request.quality.as_deref());
+    begin(request.id, request.offer, owner, request.ice, quality).await
 }
 
-async fn begin(id: usize, offer: RTCSessionDescription, owner: session::Owner, ice: Vec<rendezvous::IceServer>) -> Response {
+async fn begin(
+    id: usize,
+    offer: RTCSessionDescription,
+    owner: session::Owner,
+    ice: Vec<rendezvous::IceServer>,
+    quality: quality::Quality,
+) -> Response {
     let source = if mode() == Mode::Desktop {
         session::Source::Desktop(match id {
             0 => desktop::Screen::All,
@@ -739,7 +801,7 @@ async fn begin(id: usize, offer: RTCSessionDescription, owner: session::Owner, i
         input::restore_if_minimised(id);
         session::Source::Window(id)
     };
-    match session::create(source, offer, owner, ice).await {
+    match session::create(source, offer, owner, ice, quality).await {
         Ok(answer) => Json(answer).into_response(),
         Err(e) if e.is::<session::TooMany>() => (StatusCode::TOO_MANY_REQUESTS, e.to_string()).into_response(),
         Err(e) => {
@@ -892,6 +954,11 @@ pub fn show_session_bar(owner: &session::Owner, on_disconnect: Box<dyn FnOnce() 
     bar
 }
 
+/// How this PC can be woken from sleep, for paired devices (see wake.rs).
+pub fn wake_addresses() -> Vec<wol::WakeAddress> {
+    wake::addresses()
+}
+
 /// Best guess at this PC's LAN address, for printing a URL. Nothing is sent:
 /// "connecting" a UDP socket only asks Windows which interface it would use.
 fn lan_address() -> Option<String> {
@@ -947,7 +1014,7 @@ fn main() -> anyhow::Result<()> {
             // Launched by the Service Control Manager.
             return service::run();
         }
-        Some("pair" | "devices" | "revoke" | "set" | "rendezvous" | "discovery") => return admin::run(&args),
+        Some("pair" | "devices" | "revoke" | "set" | "rendezvous" | "discovery" | "tailscale-cert" | "status") => return admin::run(&args),
         // Run by the OwnDesk app, with administrator approval ("This PC").
         Some("app-do") => return appctl::run(&args),
         // For testing: `owndesk audio-test [pid]` captures 3 seconds of the
@@ -999,10 +1066,13 @@ owndesk rendezvous set <address> <key>   use your rendezvous server
 owndesk rendezvous off   stop using it
 owndesk discovery        show whether devices searching this network find this PC
 owndesk discovery on|off let them find it (the default), or not
+owndesk status           the service, its addresses, paired devices and settings at a glance
+owndesk tailscale-cert   show whether browsers get a trusted certificate over Tailscale
+owndesk tailscale-cert on|off   get one from Tailscale (makes the PC's Tailscale name public), or stop
 owndesk install-service  install the service (administrator)
 owndesk uninstall-service
 
-In an administrator terminal, pair/devices/revoke/set/rendezvous/discovery manage the service;
+In an administrator terminal, pair/devices/revoke/set/rendezvous/discovery/tailscale-cert manage the service;
 otherwise they manage OwnDesk running as you.";
 
 async fn serve(args: Vec<String>) -> anyhow::Result<()> {
@@ -1070,6 +1140,8 @@ async fn serve(args: Vec<String>) -> anyhow::Result<()> {
     }
     // Devices searching the local network for hosts get an answer.
     tokio::spawn(discovery::serve(port));
+    // A certificate browsers trust, at the Tailscale name, if turned on.
+    tokio::spawn(tailcert::keep_current());
 
     let app = Router::new()
         .route("/", get(index))
@@ -1082,10 +1154,12 @@ async fn serve(args: Vec<String>) -> anyhow::Result<()> {
         .route("/api/app-icons", post(icons))
         .route("/api/launch", post(launch))
         .route("/api/session", post(start_session))
+        .route("/api/wake", post(wake::wake))
         .route(auth::DOWNLOAD_PATH, get(download))
         .layer(axum::extract::DefaultBodyLimit::max(256 * 1024));
     let app = transfer_routes(app, transfer_api);
     let app = fs_routes(app, fs_api);
+    let app = web_app_routes(app);
 
     let listener = tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await?;
 
@@ -1103,6 +1177,12 @@ async fn serve(args: Vec<String>) -> anyhow::Result<()> {
         match rendezvous::load() {
             Some(server) => println!("  Accepting connections from this network, Tailscale, and through {}.", server.url),
             None => println!("  Accepting connections from this network and Tailscale only."),
+        }
+        if tailcert::wanted() {
+            match tailcert::stored() {
+                Some(info) => println!("  In a browser over Tailscale (no certificate warning): {}", info.address(port)),
+                None => println!("  HTTPS for browsers over Tailscale is on, but there is no certificate yet (see `owndesk tailscale-cert`)."),
+            }
         }
         println!();
         // A fresh pairing code each start, so a new device can be added at once.
@@ -1122,6 +1202,17 @@ async fn serve(args: Vec<String>) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_web_app_manifest_is_valid_and_its_icons_are_served() {
+        let manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+        for icon in manifest["icons"].as_array().unwrap() {
+            let src = icon["src"].as_str().unwrap();
+            let (_, bytes) = ICONS.iter().find(|(path, _)| *path == src).expect("every icon in the manifest is served");
+            assert!(bytes.starts_with(b"\x89PNG"));
+        }
+        assert!(VIEWER_HTML.contains("href=\"/viewer.webmanifest\""));
+    }
 
     #[test]
     fn parses_a_plain_response() {

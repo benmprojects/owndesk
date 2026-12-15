@@ -1,6 +1,7 @@
-//! The audit trail: every pairing, sign-in, refusal, session and revocation is
-//! written to `audit.log` in the data folder (one JSON line each) and to the
-//! Windows Application event log under the source "owndesk".
+//! The audit trail: every pairing, sign-in, refusal, session, revocation and
+//! wake-up sent for another PC is written to `audit.log` in the data folder
+//! (one JSON line each) and to the Windows Application event log under the
+//! source "owndesk".
 //!
 //! `install-service` registers the event source against EventCreate.exe,
 //! whose message table shows the text as-is for event ids 1–1000. Without
@@ -37,6 +38,10 @@ pub enum Event {
     FileSent,
     /// How the video path of a session through the rendezvous server was set up.
     Link,
+    /// The Tailscale HTTPS certificate could not be renewed (`tailcert.rs`).
+    CertificateFailed,
+    /// A wake-up packet sent for another PC, at a paired device's request.
+    WakeSent,
 }
 
 impl Event {
@@ -58,6 +63,8 @@ impl Event {
             Event::FileReceived => 160,
             Event::FileSent => 161,
             Event::Link => 170,
+            Event::CertificateFailed => 180,
+            Event::WakeSent => 190,
         }
     }
 
@@ -65,7 +72,12 @@ impl Event {
     fn warning(self) -> bool {
         matches!(
             self,
-            Event::PairingFailed | Event::SignInFailed | Event::LockedOut | Event::ConsentRefused | Event::Refused
+            Event::PairingFailed
+                | Event::SignInFailed
+                | Event::LockedOut
+                | Event::ConsentRefused
+                | Event::Refused
+                | Event::CertificateFailed
         )
     }
 }

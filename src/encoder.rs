@@ -4,8 +4,11 @@
 //! same code works on NVIDIA, Intel and AMD. Falls back to OpenH264 on the CPU
 //! when no hardware encoder is available or it fails.
 //!
-//! An encoder is built for one frame size; the caller builds a new one when
-//! the window is resized.
+//! An encoder is built for one frame size, frame rate and bit rate; the
+//! caller builds a new one when the window is resized or the viewer picks
+//! another picture quality. (A hardware encoder could take a new bit rate
+//! while running, but not a new frame rate, and every quality setting has its
+//! own frame rate.)
 
 use std::mem::ManuallyDrop;
 use std::sync::OnceLock;
@@ -47,6 +50,8 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMe
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_UI4};
 use windows::core::{GUID, Interface, PWSTR};
 
+use crate::quality;
+
 /// How long to wait for the hardware encoder to accept or return a frame
 /// before treating it as failed.
 const HARDWARE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -82,27 +87,35 @@ enum Inner {
 
 impl VideoEncoder {
     /// Builds an encoder for `width`×`height` BGRA frames (both must be even).
-    /// Set `allow_hardware` to false to go straight to the CPU encoder.
+    /// Set `allow_hardware` to false to go straight to the CPU encoder, which
+    /// runs at no more than 30 frames a second whatever `fps` asks (see
+    /// `fps()` for the rate it was built for).
     pub fn new(width: usize, height: usize, fps: u32, bitrate_bps: u32, allow_hardware: bool) -> Result<Self> {
-        let inner = if allow_hardware {
+        let software_fps = quality::encoder_fps(fps, false);
+        let (inner, built_fps) = if allow_hardware {
             match HardwareEncoder::new(width, height, fps, bitrate_bps) {
                 Ok(hardware) => {
-                    println!("encoder: {} (GPU), {width}×{height}", hardware.name);
+                    println!("encoder: {} (GPU), {width}×{height}, {fps} fps, {} kbit/s", hardware.name, bitrate_bps / 1000);
                     note(format!("{} (graphics card)", hardware.name));
-                    Inner::Hardware(hardware)
+                    (Inner::Hardware(hardware), quality::encoder_fps(fps, true))
                 }
                 Err(e) => {
                     println!("encoder: no usable GPU encoder ({e:#}); using OpenH264 on the CPU");
                     note("OpenH264 (processor; no usable graphics card encoder)".into());
-                    Inner::Software(SoftwareEncoder::new(fps, bitrate_bps)?)
+                    (Inner::Software(SoftwareEncoder::new(software_fps, bitrate_bps)?), software_fps)
                 }
             }
         } else {
-            println!("encoder: OpenH264 (CPU), {width}×{height}");
+            println!("encoder: OpenH264 (CPU), {width}×{height}, {software_fps} fps, {} kbit/s", bitrate_bps / 1000);
             note("OpenH264 (processor)".into());
-            Inner::Software(SoftwareEncoder::new(fps, bitrate_bps)?)
+            (Inner::Software(SoftwareEncoder::new(software_fps, bitrate_bps)?), software_fps)
         };
-        Ok(Self { inner, width, height, fps, bitrate_bps })
+        Ok(Self { inner, width, height, fps: built_fps, bitrate_bps })
+    }
+
+    /// The frame rate this encoder was built for.
+    pub fn fps(&self) -> u32 {
+        self.fps
     }
 
     pub fn is_hardware(&self) -> bool {
@@ -127,9 +140,11 @@ impl VideoEncoder {
                 Err(e) => {
                     println!("encoder: GPU encoder failed ({e:#}); switching to OpenH264 on the CPU");
                     note("OpenH264 (processor; the graphics card encoder failed)".into());
-                    let mut software = SoftwareEncoder::new(self.fps, self.bitrate_bps)?;
+                    let fps = quality::encoder_fps(self.fps, false);
+                    let mut software = SoftwareEncoder::new(fps, self.bitrate_bps)?;
                     let data = software.encode(bgra, width, height, true, true)?;
                     self.inner = Inner::Software(software);
+                    self.fps = fps;
                     Ok(data)
                 }
             },

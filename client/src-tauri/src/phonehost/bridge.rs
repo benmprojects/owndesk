@@ -100,6 +100,12 @@ pub(super) fn deliver_frame(pts_us: u64, key: bool, data: Vec<u8>) {
     let _ = links().frames.send(Arc::new(Frame { pts_us, key, data: data.into() }));
 }
 
+/// One Opus packet (20 ms) of this computer's own sound (Linux).
+#[cfg(target_os = "linux")]
+pub(super) fn deliver_sound(packet: Vec<u8>) {
+    let _ = links().sound.send(packet.into());
+}
+
 /// An event from this computer's own side (Linux), as the Android side sends them.
 #[cfg(target_os = "linux")]
 pub(super) fn deliver_event(event: Value) {

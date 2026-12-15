@@ -5,6 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta name="color-scheme" content="light dark">
 <title>OwnDesk</title>
+<!-- Lets a phone or tablet add the viewer to its home screen and open it full screen, like an app.
+     The host serves these files; inside the OwnDesk app they're not used. -->
+<link rel="manifest" href="/viewer.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#f3f5f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e1116" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="OwnDesk">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <style>
   /* Colours follow the device's light or dark setting; the stream view is always dark. */
   :root {
@@ -1058,6 +1069,7 @@ async function connect(w) {
         if (m.t === 'end') leave(m.why);
         else if (m.t === 'sound' && !m.on && m.why) showXfer(m.why, [], null, 6000);
         else if (m.t === 'info') hostInfo = m;
+        else if (m.t === 'quality') showQuality(m);
         else if (m.t === 'phone') showPhone(m);
         else if (m.t === 'privacy') showPrivacy(m);
         else if (m.t === 'notice' && typeof m.s === 'string') showXfer(m.s, [], null, 8000);
@@ -1116,7 +1128,7 @@ async function connect(w) {
     const answer = await api('/api/session', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: w.id, kind: w.kind, offer: me.localDescription }),
+      body: JSON.stringify({ id: w.id, kind: w.kind, offer: me.localDescription, quality }),
     });
     if (pc !== me) { me.close(); return; }
     await me.setRemoteDescription(answer);
@@ -1700,6 +1712,53 @@ function showPrivacy(m) {
   privacyOn = !!m.on;
   $('keysbtn').classList.toggle('on', privacyOn);
   if (typeof m.why === 'string' && m.why) showXfer(m.why, [], null, 10000);
+}
+
+// Picture quality, remembered for each PC or phone on this device. It goes
+// with each session request, and a change during a session is sent at once:
+// the PC starts its capture and encoder again, not the connection. A host
+// without quality settings (an older PC, or a phone) ignores both, and its
+// figures ({t:"info"}) then say no quality.
+const QUALITY_KEY = 'owndesk.quality.' + (nativeHost || location.host);
+const QUALITIES = {
+  saver: ['Data saver', 'Data saver: 15 frames a second and about 1.5 Mbit/s, for mobile data. The picture is softer while a lot moves.'],
+  balanced: ['Balanced', 'Balanced: 30 frames a second and about 6 Mbit/s. Right for most connections.'],
+  best: ['Best', 'Best: up to 60 frames a second and about 15 Mbit/s, for a fast connection. A PC that can’t keep up (or has no graphics card encoder) sends 30.'],
+};
+let quality = 'balanced', qualityAsked = null;
+try { const q = localStorage.getItem(QUALITY_KEY); if (QUALITIES[q]) quality = q; } catch {}
+const NO_QUALITY = 'This host has no picture quality settings, so the picture stays as it is.';
+// `remember` is false when another OwnDesk window of this device changed it.
+function setQuality(q, remember = true) {
+  if (!QUALITIES[q]) return;
+  quality = q;
+  if (remember) { try { localStorage.setItem(QUALITY_KEY, q); } catch {} }
+  if (!channel || channel.readyState !== 'open') return; // used from the next connection
+  send({ t: 'quality', q });
+  clearTimeout(qualityAsked);
+  qualityAsked = null;
+  if (!remember) return;
+  if (hostInfo && !hostInfo.quality) return showXfer(NO_QUALITY, [], null, 6000);
+  // A host that has them answers within a second or two.
+  qualityAsked = setTimeout(() => { qualityAsked = null; showXfer(NO_QUALITY, [], null, 6000); }, 5000);
+}
+// The host's answer: what it uses now.
+function showQuality(m) {
+  if (!qualityAsked) return;
+  clearTimeout(qualityAsked);
+  qualityAsked = null;
+  if (typeof m.why === 'string' && m.why) showXfer(m.why, [], null, 6000);
+  else showXfer(`Picture quality: ${QUALITIES[m.q]?.[0] || m.q}.`, [], null, 2500);
+}
+window.addEventListener('storage', e => { if (e.key === QUALITY_KEY && QUALITIES[e.newValue] && e.newValue !== quality) setQuality(e.newValue, false); });
+// The three choices, for the More sheet and the link check; `changed` redraws.
+function qualityChoices(changed) {
+  const box = document.createElement('div'); box.className = 'choices';
+  box.append(Object.assign(document.createElement('span'), { textContent: 'Picture quality:' }));
+  for (const [q, [name]] of Object.entries(QUALITIES))
+    box.append(Object.assign(document.createElement('button'), { textContent: name, className: q === quality ? 'on' : '', onclick: () => { setQuality(q); changed(); } }));
+  const hint = Object.assign(document.createElement('div'), { className: 'hint', textContent: QUALITIES[quality][1] });
+  return [box, hint];
 }
 
 const keysMenu = $('keysmenu');
@@ -2386,6 +2445,7 @@ function renderMore() {
     line('When I disconnect:', button('Leave it as it is', () => { setLockEnd(false); renderMore(); }, !lockEnd),
                                button(phoneState ? 'Lock the phone' : 'Lock the PC', () => { setLockEnd(true); renderMore(); }, lockEnd));
   }
+  sheetList.append(...qualityChoices(renderMore));
   line('', button('Check the link', () => { closeSheet(); linkCheck(); }));
   line('Sound:', button('Off', () => { setSound(false); renderMore(); }, !soundOn),
                  button('On', () => { setSound(true); renderMore(); }, soundOn));
@@ -2912,6 +2972,8 @@ async function measureStream() {
     freezes: d('freezes'), dropped: d('dropped'),
     decoder: b.decoder || null, hardwareDecode: b.power ?? null,
     sentFps: hostInfo?.sent_fps ?? null, targetFps: hostInfo?.target_fps ?? null, encoder: hostInfo?.encoder || null,
+    targetKbps: hostInfo?.target_kbps ?? null, quality: hostInfo?.quality || null, qualityFps: hostInfo?.quality_fps ?? null,
+    chosen: quality,
   };
 }
 // Plain words for one stream: [label, text, level 0 good / 1 fair / 2 poor].
@@ -2932,8 +2994,11 @@ function describeStream(m) {
     rows.push(['Lost packets', `${m.lossPct}%: ${['none to speak of', 'some; brief smudges or stutters', 'many; expect stutters and blocky moments'][level]}.`, level]);
   }
   {
-    const fewChanges = m.sentFps != null && m.sentFps < 20 && m.fps >= m.sentFps * 0.85;
-    const level = m.fps >= 24 || fewChanges ? 0 : m.fps >= 15 ? 1 : 2;
+    // Judged against what the PC aims for (Data saver aims for 15), but
+    // never asking for more than 30 to count as smooth.
+    const bar = Math.min(m.targetFps || 30, 30);
+    const fewChanges = m.sentFps != null && m.sentFps < bar * 2 / 3 && m.fps >= m.sentFps * 0.85;
+    const level = m.fps >= bar * 0.8 || fewChanges ? 0 : m.fps >= bar / 2 ? 1 : 2;
     let text = `${m.fps} frames a second`;
     if (m.sentFps != null) text += ` (the PC sent ${m.sentFps}; it sends up to ${m.targetFps || 30}, fewer when little changes on screen)`;
     if (fewChanges && m.fps < 24) text += '. Low only because little was changing';
@@ -2947,6 +3012,14 @@ function describeStream(m) {
   if (m.delayMs != null) {
     const level = m.delayMs <= 60 ? 0 : m.delayMs <= 150 ? 1 : 2;
     rows.push(['Buffering', `${m.delayMs} ms held back to smooth playback${m.freezes ? `; ${m.freezes} freeze${m.freezes === 1 ? '' : 's'}` : ''}.`, m.freezes ? Math.max(level, 1) : level]);
+  }
+  if (m.quality) {
+    const rate = m.targetKbps ? ` and about ${m.targetKbps / 1000} Mbit/s` : '';
+    let text = `${QUALITIES[m.quality]?.[0] || m.quality}: up to ${m.targetFps} frames a second${rate}`;
+    if (m.qualityFps > m.targetFps) text += `. This PC can’t keep up with ${m.qualityFps} for this picture, so it sends ${m.targetFps}`;
+    rows.push(['Quality', text + '.', 0]);
+  } else if (m.targetFps != null && m.chosen && m.chosen !== 'balanced') {
+    rows.push(['Quality', NO_QUALITY, 0]);
   }
   if (m.encoder) rows.push(['PC encodes with', m.encoder + '.', /processor/.test(m.encoder) ? 1 : 0]);
   if (m.decoder) rows.push(['This device decodes with', `${m.hardwareDecode ? 'its graphics' : m.hardwareDecode === false ? 'its processor' : m.decoder}.`, 0]);
@@ -3023,14 +3096,16 @@ async function linkCheck() {
     const measured = (await Promise.all(streams)).filter(Boolean).concat(gathering ? await gathering : []);
     const probe = await https;
     const report = { time: Date.now(), host: identity?.host || document.title, https: probe, streams: measured };
-    showReport(report);
+    showReport(report, true);
     if (nativeHost) native.invoke('save_link_report', { hostId: nativeHost, report: { ...report, verdict: report.verdict } }).catch(() => {});
   } catch (e) {
     linkBody.textContent = plain(e);
   }
   checking = false;
 }
-function showReport(report) {
+// `live` for a check just made (not one from the history): the picture
+// quality can be changed from here too.
+function showReport(report, live = false) {
   openLink(`Link check · ${whenText(report.time)}`);
   const all = [...describeHttps(report.https)];
   for (const m of report.streams) all.push(...describeStream(m));
@@ -3047,6 +3122,13 @@ function showReport(report) {
     textContent: report.https && !report.https.failed
       ? 'Nothing is streaming, so only the connection was checked. Open a screen or an app window to check the picture too.'
       : 'Nothing is streaming. Open a screen or an app window to check the picture.' }));
+  if (live) {
+    const choices = document.createElement('div');
+    choices.style.cssText = 'display:grid;gap:6px';
+    const draw = () => choices.replaceChildren(...qualityChoices(draw));
+    draw();
+    linkBody.append(choices);
+  }
   linkBtns.append(Object.assign(document.createElement('button'), { textContent: 'Check again', onclick: () => linkCheck() }));
   if (nativeHost) linkBtns.append(Object.assign(document.createElement('button'), { textContent: 'Earlier checks', onclick: showHistory }));
   linkBtns.append(Object.assign(document.createElement('button'), { textContent: 'Close', onclick: closeLink }));

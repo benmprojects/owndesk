@@ -8,14 +8,17 @@
 # Add -NoPair when updating: paired devices are kept, so no new QR code is needed.
 param([switch]$NoPair)
 $ErrorActionPreference = 'Stop'
+# A clone of the repository has it under target\release; the release's host
+# zip has it beside this script.
 $build = Join-Path $PSScriptRoot 'target\release\owndesk.exe'
+if (-not (Test-Path $build)) { $build = Join-Path $PSScriptRoot 'owndesk.exe' }
 $dir = 'C:\Program Files\OwnDesk'
 $exe = Join-Path $dir 'owndesk.exe'
 
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')) {
     throw 'Run this in an administrator PowerShell.'
 }
-if (-not (Test-Path $build)) { throw "No release build at $build (run cargo build --release)." }
+if (-not (Test-Path $build)) { throw "No owndesk.exe beside this script or in target\release (run cargo build --release)." }
 
 # Builds before the rename were called "appstream": move that install across,
 # keeping its certificate and paired devices.

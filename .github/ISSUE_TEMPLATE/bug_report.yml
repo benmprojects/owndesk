@@ -1,0 +1,57 @@
+name: Something isn't working
+description: A bug, a crash, or something that does the wrong thing.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please leave out anything private: addresses, device names, pairing links and codes, rendezvous keys.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen
+      placeholder: |
+        1. Open ...
+        2. Press ...
+        3. See ...
+  - type: dropdown
+    id: host
+    attributes:
+      label: The device being controlled
+      options: [Windows PC (service), Windows PC (running as me), Android phone (This phone), Linux computer (This computer), Not relevant]
+    validations:
+      required: true
+  - type: dropdown
+    id: viewer
+    attributes:
+      label: The device you were using
+      options: [Windows app, Android app, Linux app (.deb), Linux app (AppImage), A browser, Not relevant]
+    validations:
+      required: true
+  - type: dropdown
+    id: route
+    attributes:
+      label: How the devices reach each other
+      options: [Same network, Tailscale, Rendezvous server, Rendezvous server with the TURN relay, Not sure]
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: OwnDesk version on each side, and the Windows / Android / Linux version.
+      placeholder: "OwnDesk 0.4.10 on Windows 11 24H2 and on Android 16"
+    validations:
+      required: true
+  - type: textarea
+    id: status
+    attributes:
+      label: owndesk status, Link check, or the log
+      description: |
+        On a Windows host, the output of `owndesk status`. For picture or connection trouble, Link check's summary. Remove anything private first.
+      render: text

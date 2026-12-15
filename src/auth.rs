@@ -343,6 +343,9 @@ pub async fn sign_in(
         // Paired devices learn (and keep up with) how to reach this host
         // away from its network.
         "rendezvous": super::rendezvous::for_devices(),
+        // How to wake this host when it is asleep (its network adapters).
+        // Only paired devices are told, never strangers on the network.
+        "wake": super::wake_addresses(),
     }))
     .into_response()
 }

@@ -8,7 +8,8 @@ Linux, Android's WebView on a phone).
 
 - **Machine list.** Shows every paired PC with its online or offline status
   (checked every 20 s, trying all its addresses at once), its permissions and
-  when you last connected. From each card you can connect, rename or forget it.
+  when you last connected. From each card you can connect, rename or forget it,
+  and wake a PC that is asleep (see [Waking a PC](#waking-a-pc)).
 - **Pairing.** On the PC, run `owndesk pair` (in an administrator terminal
   for the service). Then choose **Add a PC** in the app and either:
   - scan the QR code with a webcam,
@@ -185,6 +186,13 @@ and explains it in plain words: which network, delay, steadiness, lost
 packets, frame rate and picture quality, with an overall verdict. The last 20
 checks for each PC are kept on this device under **Earlier checks**.
 
+**Picture quality** (in the Link check window, or **More → Picture quality**
+on a phone) picks **Data saver** (15 frames a second, about 1.5 Mbit/s, for
+mobile data), **Balanced** (30 and about 6 Mbit/s, the usual) or **Best** (up
+to 60 and about 15 Mbit/s). It is remembered for each PC on this device and
+changes straight away, without reconnecting. See
+[docs/quality.md](../docs/quality.md).
+
 ## Finding PCs on this network
 
 The app searches the network it is on for OwnDesk hosts: PCs with the host
@@ -218,6 +226,30 @@ turned on, and phones that can be controlled.
 Code: `src/discovery.rs` at the top of the repository (the question, the
 answer and the host's side, shared with the phone host) and `src/finder.rs`
 here (searching, and keeping a found address).
+
+## Waking a PC
+
+A PC that doesn't answer shows **Wake** on its card. The app sends the
+standard Wake-on-LAN packet (UDP broadcast to port 9) on every network this
+device is on, says "Waking … this can take a minute." and checks for the PC
+every few seconds for about two and a half minutes.
+
+- The PC tells a device how to wake it (each network card's MAC address and
+  network) when the device signs in, and the app keeps that with the PC. A PC
+  paired before this needs one connection while it is on.
+- From another network, the app also asks one of your other PCs on the
+  sleeping PC's network to send the packet (`POST /api/wake`). It picks PCs
+  that told it about a card on the same network, that this device may
+  control unattended, most recently used first, and reaches them the usual
+  way, rendezvous server included. The PC that sends it writes it to its
+  audit log.
+- On Android this is a plain UDP broadcast from the Rust core: it needs no
+  permission beyond those the app already has.
+- The PC's BIOS and network card must be set up for it: see
+  [../docs/wake-on-lan.md](../docs/wake-on-lan.md).
+
+Code: `src/wake.rs` here, and `src/wol.rs` at the top of the repository
+(the packet, shared with the PC host).
 
 ## This phone (the phone as a host)
 
@@ -333,7 +365,8 @@ turns it on and manages it.
   (asked of the service manager) and the status the running host publishes in
   `%ProgramData%\owndesk-public\status.json`: version, addresses, paired
   devices' names and permissions, the rendezvous server's address and state,
-  and whether it answers searches of the network.
+  whether it answers searches of the network, and whether browsers get a
+  Tailscale certificate ([docs/tailscale-https.md](../docs/tailscale-https.md)).
   Ordinary users can read that file but not change it. It holds no keys.
 - **What the page changes** needs administrator approval each time. The app
   starts `owndesk-host.exe app-do <port>` elevated (Windows shows its
@@ -501,7 +534,18 @@ both the app and, on the **This computer** page, a host.
   place, typed text by its characters, lending a spare key code for one the
   keyboard lacks), text from a viewer offered as the CLIPBOARD selection,
   received files moved into Downloads, and an Allow / Deny dialog for devices
-  without unattended access. A Wayland session is refused with a message.
+  without unattended access. Sound (`phonehost/linuxsound.rs`): the sound
+  server's monitor of the default output (`pulsesrc
+  device=@DEFAULT_MONITOR@`, PulseAudio or PipeWire's PulseAudio service)
+  made into 20 ms Opus packets by GStreamer, while the viewer has Sound on.
+  A Wayland session (`phonehost/linuxportal.rs`) goes through the desktop's
+  portal instead of X11: ScreenCast and RemoteDesktop together (the `ashpd`
+  crate), the monitor as a PipeWire stream read by GStreamer's `pipewiresrc`
+  into the same encoder, input as Linux key and button codes, typed text as
+  keysyms. The desktop asks the person at the computer the first time; the
+  restore token it gives back is kept in the host folder
+  (`wayland-screen-token.txt`) so it need not ask again. See
+  [docs/linux-host.md](../docs/linux-host.md).
   The page is `ui/phone.html`, reworded for a computer as it is shown.
 - **Clipboard.** Text copied on Linux goes to the PC as it is copied (the
   clipboard is looked at twice a second) and the PC's text comes back.
@@ -584,8 +628,8 @@ for a week, so the first build after a quiet spell is a slow one.)
 - Going through a rendezvous server from a browser (the app only).
 - Discovering hosts on the tailnet and LAN (pairing still needs the QR code).
 - App windows on Android (it keeps one viewer and switches between windows).
-- On Linux as a host: Wayland, sound, single app windows, the lock screen,
-  and running without the app open. As an app: pictures and files on the
+- On Linux as a host: single app windows, the lock screen, running without
+  the app open, and on Wayland more than one monitor at a time. As an app: pictures and files on the
   clipboard.
 - Copying folders by drag and drop or copy and paste (the file manager
   copies them).

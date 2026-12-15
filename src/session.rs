@@ -29,10 +29,12 @@ use webrtc::peer_connection::{
 };
 use webrtc::runtime::{Runtime, default_runtime};
 
+use crate::quality::Quality;
 use crate::{audio, capture, desktop, input};
 
-const FPS: u32 = 30;
-const BITRATE_BPS: u32 = 6_000_000;
+/// How long a change of picture quality waits for the old capture and encoder
+/// to let go before the new ones start.
+const RESTART_WAIT: Duration = Duration::from_secs(2);
 
 /// What a session streams and sends input to.
 #[derive(Clone, Copy)]
@@ -264,6 +266,8 @@ struct Handler {
     channel: Arc<Mutex<Option<Arc<dyn DataChannel>>>>,
     /// The viewer turned sound on or off.
     sound: mpsc::Sender<bool>,
+    /// The viewer picked another picture quality.
+    quality: mpsc::Sender<Quality>,
     /// Counts connection-state changes, so a pause that has since ended is
     /// not acted on.
     changes: Arc<std::sync::atomic::AtomicU64>,
@@ -348,6 +352,7 @@ impl PeerConnectionEventHandler for Handler {
         let control = self.control;
         let done = self.done.clone();
         let sound = self.sound.clone();
+        let quality = self.quality.clone();
         let lock_on_end = Arc::clone(&self.lock_on_end);
         let desktop = self.desktop;
         let privacy = self.privacy.clone();
@@ -375,6 +380,17 @@ impl PeerConnectionEventHandler for Handler {
                         if message.data.starts_with(br#"{"t":"sound""#) {
                             if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&message.data) {
                                 let _ = sound.try_send(value["on"].as_bool().unwrap_or(false));
+                            }
+                            continue;
+                        }
+                        // Picture quality (part of viewing too). A name this
+                        // host doesn't know is left unanswered.
+                        if message.data.starts_with(br#"{"t":"quality""#) {
+                            let wanted = serde_json::from_slice::<serde_json::Value>(&message.data)
+                                .ok()
+                                .and_then(|value| value["q"].as_str().and_then(Quality::from_name));
+                            if let Some(wanted) = wanted {
+                                let _ = quality.try_send(wanted);
                             }
                             continue;
                         }
@@ -525,11 +541,33 @@ fn candidate_kinds(sdp: &str) -> String {
     kinds.iter().map(|(label, count)| format!("{label} ×{count}")).collect::<Vec<_>>().join(", ")
 }
 
+/// Starts capturing and encoding `source` at `quality`.
+fn start_video(
+    source: Source,
+    quality: Quality,
+    keyframe: Arc<AtomicBool>,
+    shown: desktop::SharedRect,
+) -> Result<(capture::Pipeline, mpsc::Receiver<capture::EncodedFrame>)> {
+    match source {
+        Source::Window(hwnd) => {
+            let started = capture::start(hwnd, quality, keyframe)?;
+            println!("streaming window {hwnd:#x} ({})", quality.name());
+            Ok(started)
+        }
+        Source::Desktop(screen) => {
+            let started = desktop::start(screen, quality, keyframe, shown)?;
+            println!("streaming the console desktop ({screen:?}, {})", quality.name());
+            Ok(started)
+        }
+    }
+}
+
 pub async fn create(
     source: Source,
     offer: RTCSessionDescription,
     owner: Owner,
     ice: Vec<crate::rendezvous::IceServer>,
+    quality: Quality,
 ) -> Result<RTCSessionDescription> {
     // Refuse early, before any network setup, if the device has too many open.
     {
@@ -591,6 +629,8 @@ pub async fn create(
     let (connected_tx, mut connected_rx) = mpsc::channel::<()>(1);
     let (done_tx, mut done_rx) = mpsc::channel::<&'static str>(4);
     let (sound_tx, mut sound_rx) = mpsc::channel::<bool>(4);
+    let (quality_tx, mut quality_rx) = mpsc::channel::<Quality>(4);
+    let mut quality = quality;
     let channel: Arc<Mutex<Option<Arc<dyn DataChannel>>>> = Default::default();
 
     // The desktop area on screen, shared so input lands where the picture shows.
@@ -621,6 +661,7 @@ pub async fn create(
         done: done_tx.clone(),
         channel: Arc::clone(&channel),
         sound: sound_tx,
+        quality: quality_tx,
         changes: Default::default(),
         away: away.then(|| owner.name.clone()),
         started: Instant::now(),
@@ -765,18 +806,10 @@ pub async fn create(
                 }
             });
 
-            let (_pipeline, mut frames): (Box<dyn Send>, _) = match source {
-                Source::Window(hwnd) => {
-                    let (p, r) = capture::start(hwnd, FPS, BITRATE_BPS, keyframe)?;
-                    println!("streaming window {hwnd:#x}");
-                    (Box::new(p), r)
-                }
-                Source::Desktop(screen) => {
-                    let (p, r) = desktop::start(screen, FPS, BITRATE_BPS, keyframe, shown)?;
-                    println!("streaming the console desktop ({screen:?})");
-                    (Box::new(p), r)
-                }
-            };
+            let (pipeline, mut frames) = start_video(source, quality, Arc::clone(&keyframe), Arc::clone(&shown))?;
+            // Held in an Option so a change of quality can hand it to a thread
+            // to be stopped while the next one starts.
+            let mut pipeline = Some(pipeline);
             let _stop_feedback = AbortOnDrop(feedback_task);
 
             // An app window's title changes (a document name, a browser tab);
@@ -824,15 +857,81 @@ pub async fn create(
                     }
                     _ = info_tick.tick() => {
                         let seconds = counted_since.elapsed().as_secs_f64().max(0.5);
+                        // `target_fps` is what this PC keeps up with, which
+                        // may be less than the quality setting's own rate.
                         let notice = serde_json::json!({
                             "t": "info",
                             "encoder": crate::encoder::last_used(),
                             "sent_fps": (f64::from(frames_sent) / seconds * 10.0).round() / 10.0,
-                            "target_fps": FPS,
-                            "target_kbps": BITRATE_BPS / 1000,
+                            "target_fps": pipeline.as_ref().map_or(quality.fps(), |p| p.fps()),
+                            "target_kbps": quality.bitrate_bps() / 1000,
+                            "quality": quality.name(),
+                            "quality_fps": quality.fps(),
                             "sound": sound.is_some(),
                         });
                         (frames_sent, counted_since) = (0, Instant::now());
+                        let open = channel.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        if let Some(open) = open {
+                            let _ = open.send_text(&notice.to_string()).await;
+                        }
+                    }
+                    wanted = quality_rx.recv() => {
+                        let Some(wanted) = wanted else { continue };
+                        let mut why_not = None;
+                        if wanted != quality {
+                            // The frame rate is set when an encoder (and a
+                            // window capture) is made, so another quality
+                            // takes a new capture and encoder. The connection
+                            // and its video track carry on, and the new
+                            // encoder starts with a keyframe.
+                            let (old, previous) = (pipeline.take(), quality);
+                            let (keyframe, shown) = (Arc::clone(&keyframe), Arc::clone(&shown));
+                            let restarted = tokio::task::spawn_blocking(move || {
+                                if let Some(old) = old {
+                                    old.stop_and_wait(RESTART_WAIT);
+                                }
+                                match start_video(source, wanted, Arc::clone(&keyframe), Arc::clone(&shown)) {
+                                    Ok(started) => Ok((started, wanted)),
+                                    Err(e) => {
+                                        eprintln!("could not change the picture quality: {e:#}");
+                                        // Carry on as before, if that still works.
+                                        start_video(source, previous, keyframe, shown).map(|started| (started, previous))
+                                    }
+                                }
+                            })
+                            .await;
+                            match restarted {
+                                Ok(Ok(((started, receiver), now))) => {
+                                    pipeline = Some(started);
+                                    frames = receiver;
+                                    if now != wanted {
+                                        why_not = Some("The picture quality couldn't be changed.");
+                                    }
+                                    quality = now;
+                                }
+                                Ok(Err(e)) => {
+                                    eprintln!("could not restart the picture: {e:#}");
+                                    why = "The picture couldn't be started again.";
+                                    break;
+                                }
+                                Err(e) => {
+                                    eprintln!("could not restart the picture: {e}");
+                                    why = "The picture couldn't be started again.";
+                                    break;
+                                }
+                            }
+                        }
+                        // Say what is in use now, so the viewer knows this
+                        // host has quality settings.
+                        let mut notice = serde_json::json!({
+                            "t": "quality",
+                            "q": quality.name(),
+                            "fps": quality.fps(),
+                            "kbps": quality.bitrate_bps() / 1000,
+                        });
+                        if let Some(why_not) = why_not {
+                            notice["why"] = why_not.into();
+                        }
                         let open = channel.lock().unwrap_or_else(|e| e.into_inner()).clone();
                         if let Some(open) = open {
                             let _ = open.send_text(&notice.to_string()).await;

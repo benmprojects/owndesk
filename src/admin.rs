@@ -7,6 +7,8 @@
 //! owndesk set <device> control=on|off unattended=on|off clipboard=on|off files=on|off browse=on|off
 //! owndesk rendezvous [set <address> <key> | off]
 //! owndesk discovery [on | off]
+//! owndesk status
+//! owndesk tailscale-cert [on | off | status]
 //! ```
 //!
 //! In an administrator terminal these manage the service (machine-wide data);
@@ -15,7 +17,7 @@
 use anyhow::{Result, bail};
 
 use crate::audit::{self, Event};
-use crate::{discovery, rendezvous, store, tls};
+use crate::{discovery, rendezvous, service, store, tailcert, tls};
 
 fn scope() -> &'static str {
     if store::machine_wide() {
@@ -73,6 +75,11 @@ pub fn print_pairing(code: &str, perms: store::Perms, minutes: u64, port: u16, a
         println!("  Away from this network: through {}", server.url);
     }
     println!("  Link: {url}");
+    // A browser on the tailnet can pair at the Tailscale name instead, where
+    // it checks a real certificate.
+    if let Some(info) = tailcert::stored().filter(|_| tailcert::wanted()) {
+        println!("  Link for a browser over Tailscale: {}", pairing_url(&info.name, port, code, &tls::fingerprint()?, &[]));
+    }
     Ok(())
 }
 
@@ -86,6 +93,8 @@ pub fn run(args: &[String]) -> Result<()> {
         "set" => set(rest),
         "rendezvous" => rendezvous_command(rest),
         "discovery" => discovery_command(rest),
+        "status" => status(),
+        "tailscale-cert" => tailscale_cert_command(rest),
         _ => bail!("unknown command {command}"),
     }
 }
@@ -193,7 +202,7 @@ fn set(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `owndesk rendezvous`: shows, sets or removes the rendezvous server.
+/// `owndesk discovery`: shows, or turns on or off, answering devices that search the network.
 fn discovery_command(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
         None | Some("status") => {
@@ -220,6 +229,59 @@ fn discovery_command(args: &[String]) -> Result<()> {
             Ok(())
         }
         Some(other) => bail!("unknown option {other} (expected on or off)"),
+    }
+}
+
+/// `owndesk tailscale-cert`: shows, or turns on or off, a certificate from
+/// Tailscale that browsers trust (see `tailcert.rs`).
+fn tailscale_cert_command(args: &[String]) -> Result<()> {
+    let port = service::HELPER_PORT;
+    match args.first().map(String::as_str) {
+        None | Some("status") => {
+            if !tailcert::wanted() {
+                println!("HTTPS for browsers over Tailscale is off for {}.", scope());
+                println!("A browser can still open this PC at its address, but warns about its certificate,");
+                println!("and can't tell this PC from someone in the middle. The OwnDesk app is not affected.");
+                println!();
+                println!("To get a certificate browsers trust from Tailscale: owndesk tailscale-cert on");
+                println!("Tailscale's certificates are listed publicly, so this makes the PC's Tailscale name");
+                println!("(like pc-name.tailnet-name.ts.net) public. Nothing else about the PC.");
+                return Ok(());
+            }
+            println!("HTTPS for browsers over Tailscale is on for {}.", scope());
+            match tailcert::stored() {
+                Some(info) => {
+                    println!("  Open in a browser on the tailnet: {}", info.address(port));
+                    println!("  Certificate: valid for {} more days; renewed when 30 are left.", info.days_left(store::now_secs()));
+                }
+                None => println!("  No certificate yet."),
+            }
+            if let Some(problem) = tailcert::saved_problem() {
+                println!("  Last renewal attempt failed: {problem}");
+            }
+            println!("To stop: owndesk tailscale-cert off");
+            Ok(())
+        }
+        Some("on") => {
+            println!("Asking Tailscale for a certificate (this can take a minute).");
+            let info = tailcert::turn_on()?;
+            println!("{} now has a certificate browsers trust, for {}.", capital(scope()), info.name);
+            println!("  Open in a browser on the tailnet: {}", info.address(port));
+            println!("  It is valid for {} more days and renewed automatically.", info.days_left(store::now_secs()));
+            println!("A browser paired at an IP address needs pairing again at this address (it is a");
+            println!("different site to the browser). A running host picks this up within a few seconds.");
+            Ok(())
+        }
+        Some("off") => {
+            if tailcert::turn_off()? {
+                println!("{} no longer offers browsers a Tailscale certificate; it has been deleted.", capital(scope()));
+                println!("The name stays in the public certificate logs: they keep every certificate ever issued.");
+            } else {
+                println!("HTTPS for browsers over Tailscale was already off for {}.", scope());
+            }
+            Ok(())
+        }
+        Some(other) => bail!("unknown option {other} (expected on, off or status)"),
     }
 }
 
@@ -266,6 +328,85 @@ fn rendezvous_command(args: &[String]) -> Result<()> {
     }
 }
 
+/// `owndesk status`: one plain-text summary of the service, for a person or
+/// a script. Needs no administrator rights: it reads the status the service
+/// publishes for the app's This PC page.
+fn status() -> Result<()> {
+    println!("OwnDesk {} (this program)", env!("CARGO_PKG_VERSION"));
+    if !crate::service::exists() {
+        println!("Service: not installed. Nothing on this PC can be controlled from another device.");
+        println!("  Turn it on from the OwnDesk app (This PC), or see the README.");
+        return Ok(());
+    }
+    let path = crate::appctl::public_dir().join("status.json");
+    let published = std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let age = std::fs::metadata(&path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    match (&published, age) {
+        // The service rewrites the file every few seconds while it runs.
+        (Some(_), Some(age)) if age.as_secs() < 30 => println!("Service: installed and running."),
+        (Some(_), _) => println!("Service: installed, but not running (its last status is shown below)."),
+        (None, _) => {
+            println!("Service: installed, but it has not reported anything yet (is it starting?).");
+            return Ok(());
+        }
+    }
+    let Some(status) = published else { return Ok(()) };
+    for line in describe_status(&status) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// The lines `owndesk status` prints for the service's published status.
+fn describe_status(status: &serde_json::Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_string();
+    if let Some(version) = status["version"].as_str() {
+        lines.push(format!("  Version: {version}"));
+    }
+    let port = status["port"].as_u64().unwrap_or(0);
+    let addresses: Vec<String> = status["addresses"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|a| a.as_str())
+                .map(|a| if a.contains(':') { format!("https://[{a}]:{port}/") } else { format!("https://{a}:{port}/") })
+                .collect()
+        })
+        .unwrap_or_default();
+    if addresses.is_empty() {
+        lines.push("  Addresses: none (no local network or Tailscale address)".into());
+    } else {
+        lines.push(format!("  Open in a browser: {}", addresses.join("  ")));
+    }
+    let devices = status["devices"].as_array().cloned().unwrap_or_default();
+    let unattended = devices.iter().filter(|d| d["perms"]["unattended"].as_bool() == Some(true)).count();
+    lines.push(format!("  Paired devices: {} ({unattended} unattended)", devices.len()));
+    for d in &devices {
+        let seen = d["last_seen"].as_u64().map(ago).unwrap_or_else(|| "never".into());
+        lines.push(format!("    {}  {}  (last seen {seen})", text(&d["id"]), text(&d["name"])));
+    }
+    match status["rendezvous"]["url"].as_str() {
+        Some(url) => {
+            let state = &status["rendezvous"]["status"];
+            let how = match state["state"].as_str() {
+                Some("connected") => "connected".to_string(),
+                Some("connecting") => "connecting".to_string(),
+                Some("problem") => format!("not connected: {}", text(&state["detail"])),
+                _ => "not connected".to_string(),
+            };
+            lines.push(format!("  Away from home: through {url} ({how})"));
+        }
+        None => lines.push("  Away from home: no rendezvous server (local network and Tailscale only)".into()),
+    }
+    let found = status["discovery"]["visible"].as_bool() == Some(true);
+    lines.push(format!("  Found by devices searching this network: {}", if found { "yes" } else { "no" }));
+    if status["managed"].as_bool() == Some(true) {
+        lines.push("  Kept up to date by the OwnDesk app on this PC.".into());
+    }
+    lines
+}
+
 fn capital(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
@@ -274,6 +415,36 @@ fn capital(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_says_what_the_service_published() {
+        let status = serde_json::json!({
+            "version": "9.9.9",
+            "port": 8080,
+            "addresses": ["192.0.2.10", "fd7a::1"],
+            "devices": [
+                { "id": "aa11", "name": "Phone", "perms": { "unattended": true }, "last_seen": null },
+                { "id": "bb22", "name": "Laptop", "perms": { "unattended": false } }
+            ],
+            "rendezvous": { "url": "https://example.workers.dev", "status": { "state": "problem", "detail": "wrong key" } },
+            "discovery": { "visible": false },
+            "managed": true
+        });
+        let text = describe_status(&status).join("
+");
+        assert!(text.contains("Version: 9.9.9"));
+        assert!(text.contains("https://192.0.2.10:8080/  https://[fd7a::1]:8080/"));
+        assert!(text.contains("Paired devices: 2 (1 unattended)"));
+        assert!(text.contains("aa11  Phone  (last seen never)"));
+        assert!(text.contains("through https://example.workers.dev (not connected: wrong key)"));
+        assert!(text.contains("searching this network: no"));
+        assert!(text.contains("Kept up to date"));
+        // Nothing set: says so plainly.
+        let bare = describe_status(&serde_json::json!({ "port": 8080, "addresses": [], "devices": [] })).join("
+");
+        assert!(bare.contains("Addresses: none"));
+        assert!(bare.contains("no rendezvous server"));
+    }
 
     #[test]
     fn pairing_urls_carry_everything_in_the_fragment() {

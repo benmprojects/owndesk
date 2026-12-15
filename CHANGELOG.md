@@ -1,0 +1,108 @@
+# Changelog
+
+What changed in each release, newest first. Dates are DD/MM/YYYY. Each
+release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
+page; the commit messages have the full detail.
+
+## Unreleased
+
+- **Picture quality:** Data saver (15 frames a second, about 1.5 Mbit/s),
+  Balanced (as before) or Best (up to 60 frames a second where the PC keeps
+  up), remembered for each PC and changed mid-session.
+- **Wake-on-LAN:** a PC tells its paired devices how to wake it; **Wake** on
+  its card sends the packet, and from away another of your PCs at home passes
+  it on.
+- **Linux host:** sound (PulseAudio or PipeWire), and Wayland desktops such
+  as GNOME and KDE Plasma through the desktop's own screen sharing, allowed
+  once at the computer.
+- **A trusted certificate for browsers over Tailscale** (`owndesk
+  tailscale-cert on`, or This PC in the app). Off by default, because it
+  publishes the PC's Tailscale name.
+- **Install the browser viewer on a phone or tablet.** The viewer page now
+  has a web app manifest and icons, so **Add to Home Screen** (iPhone, iPad)
+  or **Install app** (Android Chrome) opens it full screen, like an app.
+- **`owndesk status`** prints the service's state, its addresses, paired
+  devices, rendezvous server and discovery setting in one go, without
+  administrator rights.
+- [SKILL.md](SKILL.md): steps an AI assistant can follow to install and
+  check OwnDesk.
+
+## 0.4.10 (14/12/2026)
+
+- **Company lock** for phones an organisation owns: chosen devices keep
+  unattended control, the phone's app keeps only chosen PCs, the host can't
+  be stopped, and every change needs an admin PIN. See
+  [Android](https://github.com/benmprojects/owndesk/blob/main/docs/android.md#a-phone-your-organisation-owns-company-lock).
+
+## 0.4.9 (14/12/2026)
+
+- **Linux:** the app for Debian and Ubuntu (`.deb`) and any distribution
+  (AppImage), and a Linux computer as a host (X11 desktops).
+- Fixed the Android build that 0.4.9's first tag broke.
+
+## 0.4.8 (13/12/2026)
+
+- On a phone, the dock's Keyboard button steps through the phone's keyboard
+  and each page of extra keys, instead of the strip always showing.
+- The picker lists screens one above the other, so it fits a phone.
+
+## 0.4.7 (13/12/2026)
+
+- Typing from a phone's keyboard goes to the PC letter by letter, and
+  corrections and suggestions are followed.
+- Extra keys a phone's keyboard lacks: Esc, Tab, Ctrl, Alt, Shift, Win,
+  arrows, F1 to F12 and more, with Ctrl/Alt/Shift/Win waiting for the next
+  key.
+
+## 0.4.6 (11/12/2026)
+
+- Finding hosts on the local network: a PC or phone whose address changed is
+  found again by itself, and **Add a PC** lists the hosts nearby. Pairing
+  still needs the code.
+
+## 0.4.5 (11/12/2026)
+
+- **Privacy mode** blanks the PC's screens and ignores its own keyboard and
+  mouse while you work.
+- **Files on the PC:** browse the PC's drives and folders, send, fetch,
+  rename and delete, behind a new Browse files permission that is off by
+  default.
+
+## 0.4.4 (11/12/2026)
+
+- Lock on exit can be seen and changed on each saved PC's card.
+
+## 0.4.3 (11/12/2026)
+
+- Phone host: Unlock now opens the PIN entry from an awake lock screen too.
+
+## 0.4.2 (11/12/2026)
+
+- Key combinations the viewing device keeps for itself (Ctrl+Alt+Del,
+  Alt+Tab, the Windows key and more), and **Lock the PC when I disconnect**.
+
+## 0.4.1 (10/12/2026)
+
+- Hardening across the host, the apps and the browser viewer: data folder
+  ownership, how secrets reach helpers, file names and sizes, the consent
+  prompt's back-off, and more.
+
+## 0.4.0 (10/12/2026)
+
+- **This PC:** the Windows installer carries the host, and the app turns it
+  on and off, pairs devices and manages them, with administrator approval.
+
+## 0.3.0 to 0.3.2 (10/12/2026)
+
+- **Rendezvous server:** reach a host from another network without
+  Tailscale, through a small Cloudflare Worker you deploy to your own
+  account. It only passes encrypted data along.
+- A paused connection is given 20 seconds before it counts as lost.
+
+## 0.2.0 and 0.2.1 (09/12/2026 to 10/12/2026)
+
+- First release: one app or the whole desktop from a Windows PC to the
+  Windows and Android apps or a browser, with per-device keys, QR pairing,
+  consent prompts, an audit log, clipboard, files, sound and Link check.
+- The Android phone as a host (**This phone**), black-screen mode, and the
+  built-in signed updater.

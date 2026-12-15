@@ -25,7 +25,8 @@ Copy-Item 'android\*.kt' $java -Force
 Copy-Item 'android\res\*' 'src-tauri\gen\android\app\src\main\res' -Recurse -Force
 
 # Permissions: Android 17 blocks connections on the local network without
-# ACCESS_LOCAL_NETWORK; the phone host needs a foreground service (with its
+# ACCESS_LOCAL_NETWORK (searching the network and waking a PC are plain UDP
+# broadcasts, which need nothing more); the phone host needs a foreground service (with its
 # notification) and may ask to run unrestricted in the background, and holds
 # a Wi-Fi multicast lock so devices searching the network can find it.
 $manifest = 'src-tauri\gen\android\app\src\main\AndroidManifest.xml'

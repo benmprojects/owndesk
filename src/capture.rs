@@ -10,7 +10,7 @@
 //! timestamps from frame durations, so irregular frame spacing would make the
 //! browser's jitter buffer grow and add latency.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,7 @@ use windows_capture::settings::{
 use windows_capture::window::Window;
 
 use crate::encoder::{self, VideoEncoder};
+use crate::quality::{Pace, Quality};
 
 /// Starting and stopping window captures happen one at a time. Starting a
 /// capture while another was still shutting down crashed the process once in
@@ -144,9 +145,45 @@ impl GraphicsCaptureApiHandler for Grabber {
     }
 }
 
-/// A running capture + encode pipeline. Dropping it stops both threads.
+/// A running capture + encode pipeline (a window's, or the desktop's in
+/// `desktop.rs`). Dropping it stops its threads.
 pub struct Pipeline {
     stop: Arc<AtomicBool>,
+    /// The frame rate it is running at now.
+    fps: Arc<AtomicU32>,
+    /// Disconnected once the pipeline's thread has finished.
+    finished: std::sync::mpsc::Receiver<()>,
+}
+
+/// What a pipeline's thread holds: told to stop, says its frame rate, and lets
+/// go of `_finished` when it ends.
+pub(crate) struct PipelineThread {
+    pub stop: Arc<AtomicBool>,
+    fps: Arc<AtomicU32>,
+    _finished: std::sync::mpsc::Sender<()>,
+}
+
+impl Pipeline {
+    pub(crate) fn new(quality: Quality) -> (Self, PipelineThread) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let fps = Arc::new(AtomicU32::new(quality.fps()));
+        let (finished_tx, finished) = std::sync::mpsc::channel();
+        let thread = PipelineThread { stop: Arc::clone(&stop), fps: Arc::clone(&fps), _finished: finished_tx };
+        (Self { stop, fps, finished }, thread)
+    }
+
+    /// The most frames a second it sends, now.
+    pub fn fps(&self) -> u32 {
+        self.fps.load(Ordering::Relaxed)
+    }
+
+    /// Stops the pipeline and waits, up to `limit`, for its thread to let go
+    /// of the capture and the encoder, so a pipeline started next doesn't
+    /// need a second graphics card encoder (cards allow only a few).
+    pub fn stop_and_wait(self, limit: Duration) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = self.finished.recv_timeout(limit);
+    }
 }
 
 impl Drop for Pipeline {
@@ -155,28 +192,33 @@ impl Drop for Pipeline {
     }
 }
 
+impl PipelineThread {
+    /// Says what frame rate the pipeline runs at now.
+    pub fn running_at(&self, pace: &Pace) {
+        self.fps.store(pace.fps(), Ordering::Relaxed);
+    }
+}
+
 /// Starts capturing `hwnd` and returns a channel of encoded frames.
 ///
 /// Set `keyframe` to true at any time to make the next frame a keyframe.
 pub fn start(
     hwnd: usize,
-    fps: u32,
-    bitrate_bps: u32,
+    quality: Quality,
     keyframe: Arc<AtomicBool>,
 ) -> Result<(Pipeline, mpsc::Receiver<EncodedFrame>)> {
-    let stop = Arc::new(AtomicBool::new(false));
+    let (pipeline, thread) = Pipeline::new(quality);
     let (tx, rx) = mpsc::channel::<EncodedFrame>(4);
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
 
-    let thread_stop = stop.clone();
     std::thread::Builder::new()
         .name("owndesk-encode".into())
-        .spawn(move || run(hwnd, fps, bitrate_bps, thread_stop, keyframe, tx, ready_tx))?;
+        .spawn(move || run(hwnd, quality, thread, keyframe, tx, ready_tx))?;
 
     ready_rx
         .recv_timeout(Duration::from_secs(10))
         .map_err(|_| anyhow!("capture did not start in time"))??;
-    Ok((Pipeline { stop }, rx))
+    Ok((pipeline, rx))
 }
 
 fn capture_settings(
@@ -199,14 +241,16 @@ fn capture_settings(
 
 fn run(
     hwnd: usize,
-    fps: u32,
-    bitrate_bps: u32,
-    stop: Arc<AtomicBool>,
+    quality: Quality,
+    thread: PipelineThread,
     keyframe_requested: Arc<AtomicBool>,
     tx: mpsc::Sender<EncodedFrame>,
     ready: std::sync::mpsc::Sender<Result<()>>,
 ) {
     encoder::init_thread();
+    let stop = Arc::clone(&thread.stop);
+    // Windows hands over the window's picture this often at most.
+    let fps = quality.fps();
     let shared = Arc::new(Shared::default());
     let starting = CAPTURE_TRANSITION.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
@@ -242,10 +286,15 @@ fn run(
     // OWNDESK_ENCODER=software forces the CPU encoder, for comparison.
     let mut allow_hardware = !std::env::var("OWNDESK_ENCODER").is_ok_and(|v| v.eq_ignore_ascii_case("software"));
 
-    let interval = Duration::from_secs_f64(1.0 / fps as f64);
+    // The frame rate asked for, and the one this PC keeps up with (it may
+    // come down from 60; see `Pace`).
+    let mut wanted_fps = fps;
+    let mut pace = Pace::new(fps);
+    let mut interval = pace.interval();
     let mut next_tick = Instant::now();
     let mut last_generation = 0u64;
-    let mut last_keyframe = Instant::now();
+    // So the first frame of a new encoder can be a keyframe straight away.
+    let mut last_keyframe = Instant::now() - KEYFRAME_MIN_SPACING;
     let mut want_keyframe = false;
     let mut bgra: Vec<u8> = Vec::new();
     let (mut width, mut height) = (0usize, 0usize);
@@ -279,8 +328,13 @@ fn run(
         // An encoder handles one frame size: build a new one after a resize.
         if encoder.as_ref().is_none_or(|e| e.size() != (width, height)) {
             encoder = None; // free the GPU session before opening another
-            match VideoEncoder::new(width, height, fps, bitrate_bps, allow_hardware) {
-                Ok(new) => encoder = Some(new),
+            match VideoEncoder::new(width, height, wanted_fps, quality.bitrate_bps(), allow_hardware) {
+                Ok(new) => {
+                    pace = Pace::new(new.fps());
+                    interval = pace.interval();
+                    thread.running_at(&pace);
+                    encoder = Some(new);
+                }
                 Err(e) => {
                     eprintln!("could not create an encoder: {e:#}");
                     break;
@@ -302,6 +356,7 @@ fn run(
         }
 
         let was_hardware = active.is_hardware();
+        let work = Instant::now();
         let data = match active.encode(&bgra[..width * height * 4], changed, keyframe) {
             Ok(data) => data,
             Err(e) => {
@@ -312,6 +367,18 @@ fn run(
         };
         if was_hardware && !active.is_hardware() {
             allow_hardware = false; // it failed once: stay on the CPU for this session
+            wanted_fps = active.fps(); // which runs at 30 at most
+            pace = Pace::new(wanted_fps);
+            interval = pace.interval();
+            thread.running_at(&pace);
+        }
+        if pace.record(work.elapsed()) {
+            // This PC can't keep up: build the encoder again for the lower rate.
+            println!("capture: {wanted_fps} frames a second don't fit here; going down to {}", pace.fps());
+            wanted_fps = pace.fps();
+            interval = pace.interval();
+            thread.running_at(&pace);
+            encoder = None;
         }
         if data.is_empty() {
             continue;

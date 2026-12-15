@@ -4,9 +4,16 @@
 //! authority is involved.
 //!
 //! Connections are accepted only from local-network and Tailscale addresses.
+//!
+//! A Windows host can also hold a second certificate, one browsers trust, for
+//! its Tailscale name (see `tailcert.rs`). Which one a connection gets depends
+//! on the name it asks for (SNI): the Tailscale name gets that certificate;
+//! anything else (the app asks for `owndesk.invalid`, and a browser that opens
+//! an IP address asks for none) gets the self-signed one, so pinning is
+//! unchanged.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -14,6 +21,8 @@ use axum::Router;
 use axum::extract::ConnectInfo;
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::sign::CertifiedKey;
 
 use super::store;
 
@@ -86,6 +95,72 @@ pub fn allowed_peer(ip: IpAddr) -> bool {
     }
 }
 
+// ── which certificate a connection gets ─────────────────────────────────────
+
+/// A certificate for one DNS name that browsers trust (the Tailscale one).
+pub type Named = (String, Arc<CertifiedKey>);
+
+/// The certificate this host serves besides its own, if any. Changed while
+/// the host runs (`set_named`); a phone host never sets it.
+static NAMED: RwLock<Option<Named>> = RwLock::new(None);
+
+/// From now on, serves `cert` to connections that ask for its name. `None`
+/// goes back to the self-signed certificate for everyone.
+pub fn set_named(cert: Option<Named>) {
+    *NAMED.write().unwrap_or_else(|e| e.into_inner()) = cert;
+}
+
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    // ring has no post-quantum key exchange; fine for a pinned self-signed host.
+    #[allow(deprecated)]
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// A certificate chain and its key, ready to serve. Fails if the key does
+/// not belong to the first certificate.
+pub fn certified_key(chain: Vec<CertificateDer<'static>>, key: PrivateKeyDer<'static>) -> Result<Arc<CertifiedKey>> {
+    Ok(Arc::new(CertifiedKey::from_der(chain, key, &provider())?))
+}
+
+fn server_config(own: Arc<CertifiedKey>, named: &'static RwLock<Option<Named>>) -> Result<rustls::ServerConfig> {
+    let mut config = rustls::ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(ByName { own, named }));
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+/// Picks the certificate by the name the client asked for.
+struct ByName {
+    own: Arc<CertifiedKey>,
+    named: &'static RwLock<Option<Named>>,
+}
+
+impl std::fmt::Debug for ByName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ByName")
+    }
+}
+
+impl ResolvesServerCert for ByName {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        let named = self.named.read().unwrap_or_else(|e| e.into_inner());
+        Some(choose(hello.server_name(), &self.own, named.as_ref()))
+    }
+}
+
+/// The named certificate if the client asked for exactly its name (DNS names
+/// ignore case and a final dot); the host's own certificate for any other
+/// name, and when the client asked for none.
+fn choose(asked: Option<&str>, own: &Arc<CertifiedKey>, named: Option<&Named>) -> Arc<CertifiedKey> {
+    let plain = |name: &str| name.trim_end_matches('.').to_ascii_lowercase();
+    match (asked, named) {
+        (Some(asked), Some((name, cert))) if !asked.is_empty() && plain(asked) == plain(name) => Arc::clone(cert),
+        _ => Arc::clone(own),
+    }
+}
+
 /// How a request reached the host: directly (local network or Tailscale), or
 /// through the rendezvous server. Every request carries one of these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,18 +183,11 @@ impl Route {
 /// rendezvous server is set up, connections arriving through it are served
 /// the same way: same certificate, same sign-in, same permissions.
 pub async fn serve(listener: tokio::net::TcpListener, identity: &HostIdentity, app: Router) -> Result<()> {
-    // ring has no post-quantum key exchange; fine for a pinned self-signed host.
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut config = rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![CertificateDer::from(identity.cert.clone())],
-            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identity.key.clone())),
-        )?;
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let own = certified_key(
+        vec![CertificateDer::from(identity.cert.clone())],
+        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identity.key.clone())),
+    )?;
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config(own, &NAMED)?));
 
     let through_server = {
         let (acceptor, app) = (acceptor.clone(), app.clone());
@@ -193,5 +261,121 @@ mod tests {
         assert!(!ok("fd00::1")); // some other private IPv6 network, which the firewall rule does not admit either
         assert!(!ok("fd7a:115c:a1e1::1"));
         assert!(!ok("::ffff:8.8.8.8"));
+    }
+
+    use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+    use rustls::pki_types::{ServerName, UnixTime};
+    use rustls::{DigitallySignedStruct, SignatureScheme};
+    use std::sync::Mutex;
+
+    /// A self-signed certificate for `name`: its DER, and ready to serve.
+    fn made(name: &str) -> (Vec<u8>, Arc<CertifiedKey>) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec![name.to_string()]).unwrap().self_signed(&key).unwrap().der().to_vec();
+        let ready = certified_key(vec![CertificateDer::from(cert.clone())], PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()))).unwrap();
+        (cert, ready)
+    }
+
+    #[test]
+    fn the_named_certificate_goes_only_to_its_own_name() {
+        let (_, own) = made("own");
+        let (_, tail) = made("pc.example.ts.net");
+        let named = ("pc.example.ts.net".to_string(), Arc::clone(&tail));
+        let gets = |asked: Option<&str>, named: Option<&Named>| choose(asked, &own, named);
+        assert!(Arc::ptr_eq(&gets(Some("pc.example.ts.net"), Some(&named)), &tail));
+        assert!(Arc::ptr_eq(&gets(Some("PC.Example.TS.NET"), Some(&named)), &tail));
+        assert!(Arc::ptr_eq(&gets(Some("pc.example.ts.net."), Some(&named)), &tail));
+        // The app's name, no name (an IP address), other names: the pinned one.
+        assert!(Arc::ptr_eq(&gets(Some("owndesk.invalid"), Some(&named)), &own));
+        assert!(Arc::ptr_eq(&gets(None, Some(&named)), &own));
+        assert!(Arc::ptr_eq(&gets(Some(""), Some(&named)), &own));
+        assert!(Arc::ptr_eq(&gets(Some("other.example.ts.net"), Some(&named)), &own));
+        assert!(Arc::ptr_eq(&gets(Some("pc.example.ts.net.evil"), Some(&named)), &own));
+        // Turned off: everyone gets the host's own certificate.
+        assert!(Arc::ptr_eq(&gets(Some("pc.example.ts.net"), None), &own));
+    }
+
+    /// Accepts any certificate and keeps the one the server showed.
+    #[derive(Debug)]
+    struct Shown(Mutex<Vec<u8>>, Arc<rustls::crypto::CryptoProvider>);
+
+    impl ServerCertVerifier for Shown {
+        fn verify_server_cert(
+            &self,
+            end_entity: &CertificateDer<'_>,
+            _: &[CertificateDer<'_>],
+            _: &ServerName<'_>,
+            _: &[u8],
+            _: UnixTime,
+        ) -> Result<ServerCertVerified, rustls::Error> {
+            *self.0.lock().unwrap() = end_entity.to_vec();
+            Ok(ServerCertVerified::assertion())
+        }
+        fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls12_signature(message, cert, dss, &self.1.signature_verification_algorithms)
+        }
+        fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+            rustls::crypto::verify_tls13_signature(message, cert, dss, &self.1.signature_verification_algorithms)
+        }
+        fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+            self.1.signature_verification_algorithms.supported_schemes()
+        }
+    }
+
+    /// A full handshake in memory: which certificate does a client asking
+    /// for `asked` get?
+    fn handshake(server: &Arc<rustls::ServerConfig>, asked: ServerName<'static>) -> Vec<u8> {
+        let verifier = Arc::new(Shown(Mutex::new(Vec::new()), provider()));
+        let config = rustls::ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(verifier.clone())
+            .with_no_client_auth();
+        let mut client = rustls::ClientConnection::new(Arc::new(config), asked).unwrap();
+        let mut server = rustls::ServerConnection::new(Arc::clone(server)).unwrap();
+        for _ in 0..20 {
+            if !client.is_handshaking() && !server.is_handshaking() {
+                break;
+            }
+            let mut wire = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut wire).unwrap();
+            }
+            let mut from_client = &wire[..];
+            while !from_client.is_empty() {
+                server.read_tls(&mut from_client).unwrap();
+                server.process_new_packets().unwrap();
+            }
+            let mut wire = Vec::new();
+            while server.wants_write() {
+                server.write_tls(&mut wire).unwrap();
+            }
+            let mut from_server = &wire[..];
+            while !from_server.is_empty() {
+                client.read_tls(&mut from_server).unwrap();
+                client.process_new_packets().unwrap();
+            }
+        }
+        assert!(!client.is_handshaking(), "the handshake did not finish");
+        verifier.0.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn a_real_handshake_gets_the_certificate_for_the_name_it_asks_for() {
+        let (own_der, own) = made("own");
+        let (tail_der, tail) = made("pc.example.ts.net");
+        let named: &'static RwLock<Option<Named>> = Box::leak(Box::new(RwLock::new(Some(("pc.example.ts.net".into(), tail)))));
+        let server = Arc::new(server_config(own, named).unwrap());
+        let dns = |name: &str| ServerName::try_from(name.to_string()).unwrap();
+        // A browser opening the Tailscale name.
+        assert_eq!(handshake(&server, dns("pc.example.ts.net")), tail_der);
+        // The app (it always asks for this name, and pins the fingerprint).
+        assert_eq!(handshake(&server, dns("owndesk.invalid")), own_der);
+        // A browser or app opening an IP address sends no name.
+        assert_eq!(handshake(&server, ServerName::IpAddress("100.64.0.1".parse::<IpAddr>().unwrap().into())), own_der);
+        // Turned off while running: the next connection gets the host's own.
+        *named.write().unwrap() = None;
+        assert_eq!(handshake(&server, dns("pc.example.ts.net")), own_der);
     }
 }

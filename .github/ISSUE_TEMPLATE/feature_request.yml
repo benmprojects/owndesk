@@ -1,0 +1,20 @@
+name: An idea
+description: Something OwnDesk could do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you're trying to do
+      description: The task or situation, rather than the solution. What gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+  - type: textarea
+    id: else
+    attributes:
+      label: Anything else
+      description: Other apps that do it well, screenshots, and so on.

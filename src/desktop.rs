@@ -43,8 +43,9 @@ use windows::core::Interface;
 /// GENERIC_ALL, as a desktop access mask (mapped to full desktop rights).
 const DESKTOP_GENERIC_ALL: DESKTOP_ACCESS_FLAGS = DESKTOP_ACCESS_FLAGS(0x1000_0000);
 
-use crate::capture::EncodedFrame;
+use crate::capture::{EncodedFrame, Pipeline, PipelineThread};
 use crate::encoder::{self, VideoEncoder};
+use crate::quality::{Pace, Quality};
 
 const KEYFRAME_INTERVAL: Duration = Duration::from_secs(10);
 const KEYFRAME_MIN_SPACING: Duration = Duration::from_millis(500);
@@ -135,40 +136,28 @@ pub fn monitors() -> Result<Vec<Monitor>> {
     Ok(attached_outputs(&adapter).into_iter().map(|(_, monitor)| monitor).collect())
 }
 
-/// A running desktop capture + encode pipeline. Dropping it stops the thread.
-pub struct DesktopPipeline {
-    stop: Arc<AtomicBool>,
-}
-
-impl Drop for DesktopPipeline {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-    }
-}
-
 /// Starts capturing `screen` and returns a channel of encoded frames. Set
 /// `keyframe` to true at any time to make the next frame a keyframe. The
-/// desktop area being shown is kept up to date in `shown`.
+/// desktop area being shown is kept up to date in `shown`. Dropping the
+/// pipeline stops the thread.
 pub fn start(
     screen: Screen,
-    fps: u32,
-    bitrate_bps: u32,
+    quality: Quality,
     keyframe: Arc<AtomicBool>,
     shown: SharedRect,
-) -> Result<(DesktopPipeline, mpsc::Receiver<EncodedFrame>)> {
-    let stop = Arc::new(AtomicBool::new(false));
+) -> Result<(Pipeline, mpsc::Receiver<EncodedFrame>)> {
+    let (pipeline, thread) = Pipeline::new(quality);
     let (tx, rx) = mpsc::channel::<EncodedFrame>(4);
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
 
-    let thread_stop = stop.clone();
     std::thread::Builder::new()
         .name("owndesk-desktop".into())
-        .spawn(move || run(screen, fps, bitrate_bps, thread_stop, keyframe, shown, tx, ready_tx))?;
+        .spawn(move || run(screen, quality, thread, keyframe, shown, tx, ready_tx))?;
 
     ready_rx
         .recv_timeout(Duration::from_secs(10))
         .map_err(|_| anyhow!("desktop capture did not start in time"))??;
-    Ok((DesktopPipeline { stop }, rx))
+    Ok((pipeline, rx))
 }
 
 /// The name of the desktop currently receiving input (e.g. "Default", or
@@ -535,15 +524,15 @@ fn compose(dup: &mut Duplication, canvas: &mut Vec<u8>, bgra: &mut Vec<u8>) -> O
 #[allow(clippy::too_many_arguments)]
 fn run(
     screen: Screen,
-    fps: u32,
-    bitrate_bps: u32,
-    stop: Arc<AtomicBool>,
+    quality: Quality,
+    thread: PipelineThread,
     keyframe_requested: Arc<AtomicBool>,
     shown: SharedRect,
     tx: mpsc::Sender<EncodedFrame>,
     ready: std::sync::mpsc::Sender<Result<()>>,
 ) {
     encoder::init_thread();
+    let stop = Arc::clone(&thread.stop);
 
     // Attach to the input desktop up front, so the first duplication is of the
     // right desktop and we fail early if that is not possible.
@@ -561,14 +550,19 @@ fn run(
 
     let allow_hardware = !std::env::var("OWNDESK_ENCODER").is_ok_and(|v| v.eq_ignore_ascii_case("software"));
 
-    let interval = Duration::from_secs_f64(1.0 / fps as f64);
+    // The frame rate asked for, and the one this PC keeps up with (it may
+    // come down from 60; see `Pace`).
+    let mut wanted_fps = quality.fps();
+    let mut pace = Pace::new(wanted_fps);
+    let mut interval = pace.interval();
     let mut next_tick = Instant::now();
     let mut duplication: Option<Duplication> = None;
     let mut encoder: Option<VideoEncoder> = None;
     let mut canvas: Vec<u8> = Vec::new();
     let mut bgra: Vec<u8> = Vec::new();
     let (mut width, mut height) = (0usize, 0usize);
-    let mut last_keyframe = Instant::now();
+    // So the first frame of a new encoder can be a keyframe straight away.
+    let mut last_keyframe = Instant::now() - KEYFRAME_MIN_SPACING;
     let mut want_keyframe = false;
 
     while !stop.load(Ordering::SeqCst) {
@@ -618,13 +612,17 @@ fn run(
         }
         let dup = duplication.as_mut().unwrap();
 
-        let changed = match unsafe { dup.grab(interval) } {
+        // Wait for a change until the next frame is due, no longer: waiting a
+        // whole frame time from here would send frames late, more so at 60.
+        let wait = next_tick.saturating_duration_since(Instant::now());
+        let changed = match unsafe { dup.grab(wait) } {
             Ok(changed) => changed,
             Err(_) => {
                 duplication = None; // access lost: rebuild next tick
                 continue;
             }
         };
+        let work = Instant::now();
         // No change this tick: resend the last picture.
         if changed || width == 0 {
             if let Some((w, h)) = compose(dup, &mut canvas, &mut bgra) {
@@ -638,8 +636,13 @@ fn run(
 
         if encoder.as_ref().is_none_or(|e| e.size() != (width, height)) {
             drop(encoder.take()); // release the old GPU encoder before opening another
-            match VideoEncoder::new(width, height, fps, bitrate_bps, allow_hardware) {
-                Ok(new) => encoder = Some(new),
+            match VideoEncoder::new(width, height, wanted_fps, quality.bitrate_bps(), allow_hardware) {
+                Ok(new) => {
+                    pace = Pace::new(new.fps());
+                    interval = pace.interval();
+                    thread.running_at(&pace);
+                    encoder = Some(new);
+                }
                 Err(e) => {
                     eprintln!("could not create an encoder: {e:#}");
                     break;
@@ -667,6 +670,22 @@ fn run(
                 continue;
             }
         };
+        if active.fps() != pace.fps() {
+            // The graphics card encoder failed and the processor's took over,
+            // which runs at 30 at most.
+            wanted_fps = active.fps();
+            pace = Pace::new(wanted_fps);
+            interval = pace.interval();
+            thread.running_at(&pace);
+        }
+        if pace.record(work.elapsed()) {
+            // This PC can't keep up: build the encoder again for the lower rate.
+            hlog(&format!("capture: {wanted_fps} frames a second don't fit here; going down to {}", pace.fps()));
+            wanted_fps = pace.fps();
+            interval = pace.interval();
+            thread.running_at(&pace);
+            encoder = None;
+        }
         if data.is_empty() {
             continue;
         }

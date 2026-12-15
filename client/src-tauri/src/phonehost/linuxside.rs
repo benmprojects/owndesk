@@ -14,12 +14,16 @@
 //!   it says, whatever the keyboard layout;
 //! * the clipboard: text a viewer copies is offered as this screen's
 //!   CLIPBOARD selection;
-//! * files a viewer sends land in the Downloads folder.
+//! * files a viewer sends land in the Downloads folder;
+//! * sound: what the computer plays (`linuxsound.rs`).
+//!
+//! A Wayland session shows an X11 program only the X11 programs, so there the
+//! picture and input go through the desktop's portal instead
+//! (`linuxportal.rs`), which asks the person at the computer first; the
+//! picture is made into H.264 here all the same.
 //!
 //! It runs in the app, as the person signed in, so it sees what they see and
-//! nothing else: no lock screen, and no other person's session. A Wayland
-//! session shows an X11 program only the X11 programs, so there it is
-//! refused with a message (see `usable`).
+//! nothing else: no lock screen, and no other person's session.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -50,18 +54,11 @@ const BITRATE: u32 = 6_000_000;
 /// Why this computer cannot be shown, if it cannot (for the This computer
 /// page, before the host is turned on).
 pub fn usable() -> Result<(), String> {
+    if super::linuxportal::wanted() {
+        return super::linuxportal::usable();
+    }
     if std::env::var_os("DISPLAY").is_none() {
         return Err("This computer has no X11 screen for OwnDesk to show (DISPLAY is not set).".into());
-    }
-    // Under Wayland an X11 program sees only other X11 programs, never the
-    // desktop. (WSL's own display is Wayland too, with nothing but X11 and
-    // Wayland programs on it; OWNDESK_ANY_SCREEN lets a test go ahead there.)
-    let wayland = std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t.eq_ignore_ascii_case("wayland"))
-        || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|d| !d.is_empty());
-    if wayland && std::env::var_os("OWNDESK_ANY_SCREEN").is_none() {
-        return Err("This computer's desktop runs on Wayland. OwnDesk can show an X11 desktop only, so far: \
-                    choose an \"Xorg\" or \"X11\" session when you sign in, if your desktop offers one."
-            .into());
     }
     x11rb::connect(None).map(|_| ()).map_err(|e| format!("Could not reach this computer's screen: {e}"))
 }
@@ -99,11 +96,7 @@ pub fn handle(message: &Value) {
                 offer_text(text.to_string());
             }
         }
-        "sound" => {
-            if message["on"] == true {
-                bridge::deliver_event(json!({ "t": "audio", "on": false, "why": "Sound from a Linux computer is not available yet." }));
-            }
-        }
+        "sound" => super::linuxsound::set(message["on"] == true),
         "save" => {
             let id = message["id"].as_str().unwrap_or("").to_string();
             let saved = save(Path::new(message["path"].as_str().unwrap_or("")), message["name"].as_str().unwrap_or("file"));
@@ -125,6 +118,12 @@ pub fn state() -> Value {
 }
 
 static SIZE: Mutex<(u16, u16)> = Mutex::new((0, 0));
+
+/// The size of the pictures being sent.
+pub(super) fn picture_size() -> (u16, u16) {
+    *SIZE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 static LOCK_AT_END: AtomicBool = AtomicBool::new(false);
 
 /// Locks this session's screen, the way the desktop's own lock key does.
@@ -147,7 +146,8 @@ fn start() {
     let generation = GENERATION.fetch_add(1, Relaxed) + 1;
     KEY_WANTED.store(true, Relaxed);
     let spawned = std::thread::Builder::new().name("owndesk-screen".into()).spawn(move || {
-        if let Err(e) = capture(generation) {
+        let shown = if super::linuxportal::wanted() { super::linuxportal::run(generation) } else { capture(generation) };
+        if let Err(e) = shown {
             eprintln!("screen: {e:#}");
             bridge::deliver_event(json!({ "t": "notice", "s": format!("This computer's screen could not be shown: {e:#}") }));
         }
@@ -158,6 +158,11 @@ fn start() {
     if spawned.is_err() {
         RUNNING.store(false, Relaxed);
     }
+}
+
+/// Whether the screen started as `generation` should still be shown.
+pub(super) fn current(generation: u64) -> bool {
+    RUNNING.load(Relaxed) && GENERATION.load(Relaxed) == generation
 }
 
 // ── the picture ──────────────────────────────────────────────────────
@@ -208,13 +213,11 @@ fn capture(generation: u64) -> Result<()> {
     // separately and drawn in, where the X server can say what it looks like.
     let pointer_known = conn.xfixes_query_version(4, 0).ok().and_then(|c| c.reply().ok()).is_some();
 
-    let mut encoder: Option<(Encoder, YUVBuffer, usize, usize)> = None;
-    let mut shown: Vec<u8> = Vec::new();
-    let started = Instant::now();
+    let mut pictures = Pictures::new();
     let period = Duration::from_micros(1_000_000 / u64::from(FPS));
     let mut next = Instant::now();
     let mut failures = 0u32;
-    while RUNNING.load(Relaxed) && GENERATION.load(Relaxed) == generation {
+    while current(generation) {
         let now = Instant::now();
         if now < next {
             std::thread::sleep(next - now);
@@ -251,12 +254,33 @@ fn capture(generation: u64) -> Result<()> {
             let (left, top) = (i32::from(pointer.x) - i32::from(pointer.xhot), i32::from(pointer.y) - i32::from(pointer.yhot));
             draw_pointer(&mut picture, width, height, &pointer.cursor_image, usize::from(pointer.width), left, top);
         }
+        pictures.show(picture, width, height)?;
+    }
+    Ok(())
+}
 
-        let resized = encoder.as_ref().is_none_or(|(_, _, w, h)| (*w, *h) != (width, height));
+/// Makes the screen's pictures into H.264 for the session, from X11 or from
+/// a Wayland desktop's portal alike.
+pub(super) struct Pictures {
+    encoder: Option<(Encoder, YUVBuffer, usize, usize)>,
+    /// The last picture sent, to tell whether the screen has changed.
+    shown: Vec<u8>,
+    started: Instant,
+}
+
+impl Pictures {
+    pub(super) fn new() -> Pictures {
+        Pictures { encoder: None, shown: Vec::new(), started: Instant::now() }
+    }
+
+    /// Sends a picture (BGRX, `width` by `height`, both even) if it differs
+    /// from the last one or the viewer asked for a key picture.
+    pub(super) fn show(&mut self, picture: Vec<u8>, width: usize, height: usize) -> Result<()> {
+        let resized = self.encoder.as_ref().is_none_or(|(_, _, w, h)| (*w, *h) != (width, height));
         let key = KEY_WANTED.swap(false, Relaxed) || resized;
-        let changed = resized || picture != shown;
+        let changed = resized || picture != self.shown;
         if !changed && !key {
-            continue;
+            return Ok(());
         }
         if resized {
             *SIZE.lock().unwrap_or_else(|e| e.into_inner()) = (width as u16, height as u16);
@@ -269,9 +293,9 @@ fn capture(generation: u64) -> Result<()> {
                 .skip_frames(false);
             let made = Encoder::with_api_config(OpenH264API::from_source(), config).map_err(|e| anyhow!("could not start the H.264 encoder: {e}"))?;
             let buffer = YUVBuffer::from_bgra8_source(BgraSliceU8::new(&picture, (width, height)));
-            encoder = Some((made, buffer, width, height));
+            self.encoder = Some((made, buffer, width, height));
         }
-        let Some((h264, buffer, _, _)) = encoder.as_mut() else { continue };
+        let Some((h264, buffer, _, _)) = self.encoder.as_mut() else { return Ok(()) };
         if changed && !resized {
             buffer.read_bgra8(BgraSliceU8::new(&picture, (width, height)));
         }
@@ -279,13 +303,32 @@ fn capture(generation: u64) -> Result<()> {
             h264.force_intra_frame();
         }
         let data = h264.encode(buffer).map_err(|e| anyhow!("the H.264 encoder failed: {e}"))?.to_vec();
-        shown = picture;
-        if data.is_empty() {
-            continue;
+        self.shown = picture;
+        if !data.is_empty() {
+            bridge::deliver_frame(self.started.elapsed().as_micros() as u64, is_key(&data), data);
         }
-        bridge::deliver_frame(started.elapsed().as_micros() as u64, is_key(&data), data);
+        Ok(())
     }
-    Ok(())
+
+    /// A screen that only sends pictures when it changes (Wayland) still has
+    /// to answer a viewer's request for a key picture: the last one again.
+    pub(super) fn answer_key_request(&mut self) -> Result<()> {
+        let Some((width, height)) = self.encoder.as_ref().map(|(_, _, w, h)| (*w, *h)) else { return Ok(()) };
+        if KEY_WANTED.load(Relaxed) {
+            self.show(self.shown.clone(), width, height)?;
+        }
+        Ok(())
+    }
+}
+
+/// How many wheel notches to turn now: `amount` keeps what is left over
+/// (a part of a notch) for next time. The viewer counts 100 to a notch.
+pub(super) fn notches(amount: &mut f64, delta: f64) -> i32 {
+    const NOTCH: f64 = 100.0;
+    *amount += delta;
+    let whole = (*amount / NOTCH).trunc();
+    *amount -= whole * NOTCH;
+    (whole as i32).clamp(-20, 20)
 }
 
 // ── input ────────────────────────────────────────────────────────────
@@ -482,13 +525,10 @@ impl Injector {
     /// The wheel: X has no "this far", only notches, each a press of button
     /// 4 (up), 5 (down), 6 (left) or 7 (right).
     fn turn(&mut self, dx: f64, dy: f64) -> Result<()> {
-        const NOTCH: f64 = 100.0;
-        self.wheel = (self.wheel.0 + dx, self.wheel.1 + dy);
-        for (amount, back, forth) in [(&mut self.wheel.1, 4u8, 5u8), (&mut self.wheel.0, 6, 7)] {
-            let notches = (*amount / NOTCH).trunc();
-            *amount -= notches * NOTCH;
-            for _ in 0..(notches.abs() as u32).min(20) {
-                let button = if notches > 0.0 { forth } else { back };
+        for (amount, delta, back, forth) in [(&mut self.wheel.1, dy, 4u8, 5u8), (&mut self.wheel.0, dx, 6, 7)] {
+            let turned = notches(amount, delta);
+            for _ in 0..turned.unsigned_abs() {
+                let button = if turned > 0 { forth } else { back };
                 self.conn.xtest_fake_input(BUTTON_PRESS, button, 0, self.root, 0, 0, 0)?;
                 self.conn.xtest_fake_input(BUTTON_RELEASE, button, 0, self.root, 0, 0, 0)?;
             }
@@ -564,6 +604,9 @@ impl Injector {
 }
 
 fn release_everything() {
+    if super::linuxportal::wanted() {
+        return super::linuxportal::release();
+    }
     if let Some(injector) = INJECTOR.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         injector.release();
     }
@@ -572,6 +615,9 @@ fn release_everything() {
 /// One of the viewer's input messages (`{"t":"mm","x":…}` and so on, as the
 /// PC host takes them).
 fn input(event: &Value) -> Result<()> {
+    if super::linuxportal::wanted() {
+        return super::linuxportal::input(event);
+    }
     let mut guard = INJECTOR.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         *guard = Some(Injector::open()?);
@@ -739,6 +785,16 @@ mod tests {
         assert_eq!(keysym_of('é'), 0xe9);
         assert_eq!(keysym_of('€'), 0x0100_20ac);
         assert_eq!(keysym_of('\n'), 0xff0d);
+    }
+
+    #[test]
+    fn the_wheel_turns_by_whole_notches_and_keeps_the_rest() {
+        let mut amount = 0.0;
+        assert_eq!(notches(&mut amount, 40.0), 0);
+        assert_eq!(notches(&mut amount, 70.0), 1, "40 and 70 make one notch");
+        assert_eq!(amount, 10.0);
+        assert_eq!(notches(&mut amount, -310.0), -3);
+        assert_eq!(notches(&mut amount, 1e9), 20, "a huge turn is held to 20 notches");
     }
 
     #[test]

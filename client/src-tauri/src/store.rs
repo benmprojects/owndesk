@@ -234,6 +234,9 @@ pub struct Host {
     /// "windows" or "android", as the host last said.
     #[serde(default)]
     pub os: Option<String>,
+    /// How to wake it from sleep (its network adapters), as it last said.
+    #[serde(default)]
+    pub wake: Vec<crate::wol::WakeAddress>,
 }
 
 /// A rendezvous server and its key (sealed like this device's own key).
