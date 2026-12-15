@@ -3157,7 +3157,7 @@ dependencies = [
 
 [[package]]
 name = "owndesk-client"
-version = "0.4.14"
+version = "0.4.15"
 dependencies = [
  "anyhow",
  "ashpd",

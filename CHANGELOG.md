@@ -4,8 +4,12 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
-## Unreleased
+## 0.4.15 (15/12/2026)
 
+- **Windows on ARM is now a published, auto-updating build.** ARM64 Windows PCs
+  get their own installer (and host and terminal viewer), built and signed
+  alongside the x64, Android and Linux files. They now update themselves the
+  same way the other platforms do.
 - **The phone-host notification is just "OwnDesk" now.** It no longer shows the
   paired-device count when unlocked, matching the company-locked look — only
   the app name. Unlocked, it still carries a Stop button to turn sharing off;
