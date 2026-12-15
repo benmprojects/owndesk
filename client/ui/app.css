@@ -121,7 +121,21 @@ label { display:block; color:var(--dim); font-size:13px; font-weight:500; margin
 
 /* ── This phone (phone.html) ───────────────────────────────────────────────── */
 .back { margin:0 0 10px -10px; padding:6px 10px 6px 6px; }
-.phead { display:flex; align-items:center; gap:14px; margin-bottom:18px; }
+.phead { position:relative; display:flex; align-items:center; gap:14px; margin-bottom:18px; }
+.phead .grow { flex:1; min-width:0; }
+/* The ⋮ unlock popover, anchored under the header menu button. */
+.pop { position:absolute; right:0; top:calc(100% + 6px); z-index:20; width:260px; padding:14px;
+  background:var(--surface); border:1px solid var(--line); border-radius:14px; box-shadow:var(--shadow-hover); }
+.pop b { display:block; font-weight:600; }
+.pop p { color:var(--dim); font-size:13px; margin:4px 0 10px; }
+.pop input { width:100%; margin-bottom:8px; }
+.pop .row button { flex:1; }
+.pop .bad:empty { display:none; }
+.pop .bad { margin-top:8px; color:var(--bad); font-size:13px; }
+/* Company lock, shut: nothing of "this phone" shows but the lock card itself. */
+body.locked-shut main > section.card:not(#lock) { display:none; }
+body.locked-shut .phead p { display:none; }
+body.locked-shut #lockon .lockpin, body.locked-shut #lockon .lockfoot { display:none; }
 .phead h1 { font-size:21px; font-weight:600; letter-spacing:-.01em; margin:0; }
 .phead p { color:var(--dim); margin:2px 0 0; }
 .section { margin-top:14px; padding:18px; }

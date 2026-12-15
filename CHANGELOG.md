@@ -4,6 +4,14 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
+## 0.4.14 (15/12/2026)
+
+- **Company lock, locked: the phone's page is hidden behind the lock.** When
+  the phone is company-locked, "This phone" no longer shows all its settings
+  greyed out. It shows only the lock card, with a ⋮ menu in the top corner.
+  Tapping it asks for the admin PIN; the right PIN opens the settings for five
+  minutes, as before, and the whole page comes back.
+
 ## 0.4.13 (15/12/2026)
 
 - **A smaller phone-host notification.** It is one short line now, not an

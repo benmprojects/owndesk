@@ -29,12 +29,21 @@
   <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 9.5a14 14 0 0 1 19 0M5.5 12.8a9.5 9.5 0 0 1 13 0M8.6 16a5 5 0 0 1 6.8 0"/><circle cx="12" cy="19.2" r=".9"/></symbol>
   <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.4 4 5.6 4 9s-1.4 6.6-4 9c-2.6-2.4-4-5.6-4-9s1.4-6.6 4-9z"/></symbol>
 <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/></symbol>
+  <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/></symbol>
 </svg>
 <main>
   <button id="back" class="ghost back"><svg class="i"><use href="#i-back"/></svg>Your PCs</button>
   <div class="phead">
     <div class="hicon"><svg class="i"><use href="#i-phone"/></svg></div>
-    <div><h1>This phone</h1><p>Let your other devices see and control this phone.</p></div>
+    <div class="grow"><h1>This phone</h1><p>Let your other devices see and control this phone.</p></div>
+    <button id="menu" class="ghost icon" hidden title="Unlock settings" aria-label="Unlock settings"><svg class="i"><use href="#i-dots"/></svg></button>
+    <div id="unlockpop" class="pop" hidden>
+      <b>Unlock settings</b>
+      <p>Enter the admin PIN to change this phone’s settings.</p>
+      <input id="poppin" type="password" inputmode="numeric" autocomplete="off" placeholder="Admin PIN" aria-label="Admin PIN">
+      <div class="row"><button id="popopen" class="primary">Unlock</button></div>
+      <div id="popmsg" class="bad"></div>
+    </div>
   </div>
 
   <section class="card section">
@@ -388,8 +397,12 @@ async function showLock() {
   $('lockon').hidden = !l.locked;
   // The phone's own log is for IT: hidden while locked, until the PIN opens the settings.
   $('logcard').hidden = l.locked && !l.openFor;
-  // While locked and shut, the page's other changes would only be refused.
+  // While locked and shut, hide the whole of "this phone" behind the lock card.
+  // The ⋮ in the header takes the admin PIN; unlocking (openFor) brings it all back.
   const shut = l.locked && !l.openFor;
+  document.body.classList.toggle('locked-shut', shut);
+  $('menu').hidden = !shut;
+  if (!shut) { $('unlockpop').hidden = true; $('popmsg').textContent = ''; }
   for (const id of ['toggle', 'rename', 'pair', 'visbtn', 'rvoff', 'rvmanual', 'rvsave']) { const b = $(id); if (b) b.disabled = shut; }
   for (const b of document.querySelectorAll('#devices button, #rvoffers button')) b.disabled = shut;
   if (l.locked) {
@@ -442,6 +455,22 @@ $('lockremove').onclick = async () => {
   try { await invoke('phone_lock_remove', { pin: $('unlockpin').value }); $('unlockpin').value = ''; lockSay('The lock is removed.', 'good'); refresh(); } catch (e) { lockSay(why(e)); }
 };
 $('adminask').onclick = async () => { await invoke('phone_lock_admin').catch(e => lockSay(why(e))); setTimeout(refresh, 1500); };
+// The ⋮ in the header: the one way in while the phone is locked and shut.
+$('menu').onclick = e => {
+  e.stopPropagation();
+  const p = $('unlockpop');
+  p.hidden = !p.hidden;
+  if (!p.hidden) { $('popmsg').textContent = ''; $('poppin').focus(); }
+};
+document.addEventListener('click', e => {
+  if (!$('unlockpop').hidden && !$('unlockpop').contains(e.target) && e.target !== $('menu')) $('unlockpop').hidden = true;
+});
+$('popopen').onclick = async () => {
+  $('popmsg').textContent = '';
+  try { await invoke('phone_lock_open', { pin: $('poppin').value }); $('poppin').value = ''; $('unlockpop').hidden = true; refresh(); }
+  catch (e) { $('popmsg').textContent = why(e); }
+};
+$('poppin').onkeydown = e => { if (e.key === 'Enter') $('popopen').click(); };
 // The settings close again by themselves: keep the page honest about it.
 setInterval(() => { if (lockState?.openFor) showLock(); }, 30000);
 
