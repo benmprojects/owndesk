@@ -62,8 +62,18 @@ pub struct Lock {
     pub since: u64,
 }
 
+/// The host's folder. In the app (a phone's or Linux computer's host) it is
+/// the `host` folder in the app's own data, asked of the app's store: the
+/// host's `store::data_dir()` keeps the first answer it gives, and the lock is
+/// asked about (at startup, by the window, by commands) before the app has
+/// told the host's store where its folder is. On the PC host it is
+/// `data_dir()` itself.
 fn dir() -> PathBuf {
-    store::data_dir().to_path_buf()
+    #[cfg(owndesk_app)]
+    let dir = crate::store::dir().join("host");
+    #[cfg(not(owndesk_app))]
+    let dir = store::data_dir().to_path_buf();
+    dir
 }
 
 fn path() -> PathBuf {
