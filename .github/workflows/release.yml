@@ -175,16 +175,18 @@ jobs:
       - name: Build the host
         run: cargo build --release --locked --target aarch64-pc-windows-msvc
 
-      - name: Build the terminal viewer
-        run: cargo build --release --locked --bin owndesk-term --target aarch64-pc-windows-msvc --manifest-path client/src-tauri/Cargo.toml
-
       # The app bundles the host from target/release/owndesk.exe (see
-      # tauri.windows.conf.json), so stage the ARM64 host there before bundling.
+      # tauri.windows.conf.json). The client crate's build script checks that
+      # path even for a plain cargo build, so stage the ARM64 host there before
+      # anything in client/src-tauri is compiled.
       - name: Stage the host for the bundle
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force target/release | Out-Null
           Copy-Item target/aarch64-pc-windows-msvc/release/owndesk.exe target/release/owndesk.exe -Force
+
+      - name: Build the terminal viewer
+        run: cargo build --release --locked --bin owndesk-term --target aarch64-pc-windows-msvc --manifest-path client/src-tauri/Cargo.toml
 
       - name: Build the app
         working-directory: client
