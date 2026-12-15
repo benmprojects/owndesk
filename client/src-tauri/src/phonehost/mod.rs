@@ -61,6 +61,9 @@ pub mod server;
 /// reached as `phonehost::lock`.
 #[path = "../../../../src/lock.rs"]
 pub mod lock;
+/// Linux: a company-locked computer keeps its host running (start at sign-in,
+/// minimise instead of closing).
+pub mod keeprun;
 pub mod session;
 pub mod transfer;
 

@@ -578,6 +578,15 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_clipboard_manager::init()).setup(|app| {
         let _ = phonehost::APP.set(app.handle().clone());
         phonehost::start_if_enabled();
+        // Company-locked: the app starts at sign-in (minimised), and that
+        // entry is kept in place (phonehost/keeprun.rs).
+        phonehost::keeprun::watch();
+        if std::env::args().any(|a| a == phonehost::keeprun::MINIMISED) {
+            use tauri::Manager;
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.minimize();
+            }
+        }
         Ok(())
     });
     // Files dropped on a window are the only paths the page may ask to send.
@@ -585,6 +594,16 @@ pub fn run() {
     let builder = builder.on_window_event(|window, event| {
         if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
             transfer::dropped(window.label(), paths);
+        }
+        // Linux: this computer's host lives in the app. Company-locked,
+        // closing the main window minimises it instead, so the host stays on.
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event
+            && cfg!(target_os = "linux")
+            && window.label() == "main"
+            && phonehost::lock::locked()
+        {
+            api.prevent_close();
+            let _ = window.minimize();
         }
     });
     // Desktop only: each remote app in a window of its own.

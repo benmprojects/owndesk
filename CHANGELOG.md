@@ -22,8 +22,19 @@ page; the commit messages have the full detail.
   example by deleting its files); the log and the PC going offline are what IT
   sees then. The service now also restarts by itself after a crash, locked or
   not.
+- **Company lock on Linux computers.** This computer now offers the same lock.
+  The Linux host lives in the app, as the person signed in, so while locked
+  OwnDesk starts when they sign in (minimised) and closing its window
+  minimises it instead of quitting, so the host stays on. If its
+  start-at-sign-in entry is removed it is put back within half a minute and
+  that is logged. Removing the lock undoes both. Someone at the computer can
+  still end OwnDesk; the computer then drops offline for IT.
 - **The unlock box explains itself.** The ⋮ menu's explanation line ("Enter the
   admin PIN…") was hidden on a locked phone; it shows now.
+- **Linux: device names are shown as they are.** This computer's page changes
+  "phone" to "computer" in its own wording, and it also changed people's
+  device names ("Helpdesk phone" showed as "Helpdesk computer") and the log.
+  Names and the log are now left alone.
 
 ## 0.4.15 (15/12/2026)
 

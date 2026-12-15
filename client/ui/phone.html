@@ -169,7 +169,7 @@
       <p class="lead">For a phone your organisation owns: IT pairs its own devices and adds the PCs this phone may use, then locks it.
         Locked, the devices ticked below can always see and control this phone without anyone here (unattended), the phone's app
         only offers the PCs ticked below, and every change, turning it off included, needs the admin PIN. Everything not ticked is removed.</p>
-      <div class="note">Without a factory reset Android still lets someone holding the phone switch off OwnDesk's Accessibility service or
+      <div class="note" id="locknote">Without a factory reset Android still lets someone holding the phone switch off OwnDesk's Accessibility service or
         its device admin, and then uninstall it. Each of those shows in the log here, and the phone drops offline for IT.</div>
       <h3 class="sub">Devices that may control this phone</h3>
       <div class="opts" id="lockdevices"></div>
@@ -221,6 +221,9 @@ const WORDS = [[/\bPhone sound\b/g, 'Sound'], [/\bphone\b/g, 'computer'], [/\bPh
 const reword = text => WORDS.reduce((t, [from, to]) => t.replace(from, to), text);
 if (computer) {
   const fix = node => {
+    // People's own names (this computer, paired devices, PCs) and the log are
+    // shown as they are: "Helpdesk phone" is a device's name, not a word to change.
+    if ((node.nodeType === 3 ? node.parentElement : node)?.closest?.('[data-keep]')) return;
     if (node.nodeType === 3) { const t = reword(node.nodeValue); if (t !== node.nodeValue) node.nodeValue = t; return; }
     if (node.nodeType !== 1 || node.tagName === 'SCRIPT' || node.tagName === 'STYLE') return;
     for (const a of ['title', 'aria-label', 'placeholder']) if (node.hasAttribute(a)) { const t = reword(node.getAttribute(a)); if (t !== node.getAttribute(a)) node.setAttribute(a, t); }
@@ -254,6 +257,7 @@ function chip(text, kind = '', icon = '') {
 let status = null;
 function showStatus(s) {
   status = s;
+  $('name').dataset.keep = '';
   $('name').textContent = s.name;
   const state = $('state');
   state.textContent = '';
@@ -376,8 +380,15 @@ $('rename').onclick = async () => {
 $('battery').onclick = async () => { await invoke('phone_battery_ask'); setTimeout(refresh, 1500); };
 
 // ── the company lock ───────────────────────────────────────────────────
-// See phonehost/lock.rs. A computer (Linux) doesn't offer it yet.
+// See lock.rs. On a Linux computer the host lives in the app, as the person
+// signed in, so locked it starts at sign-in and minimises instead of closing
+// (phonehost/keeprun.rs); Android's device admin has no counterpart there.
 const lockSay = (text, kind = 'bad') => { $('lockmsg').textContent = text; $('lockmsg').className = kind; };
+if (computer) {
+  $('locknote').textContent = 'Locked, OwnDesk starts when you sign in and keeps running when its window is closed (it minimises instead). '
+    + 'It runs as the person signed in, so it can’t reach the sign-in screen, and on Wayland the desktop may still ask someone here before a device sees the screen. '
+    + 'Someone at this computer can still end OwnDesk or remove its start-at-sign-in entry; a removed entry is put back and shows in the log here, and the computer drops offline for IT.';
+}
 let lockState = null;
 function tick(box, id, label, detail, checked) {
   const row = document.createElement('label');
@@ -385,12 +396,12 @@ function tick(box, id, label, detail, checked) {
   row.innerHTML = `<input type="checkbox" autocomplete="off"><div><b></b><span></span></div>`;
   row.querySelector('input').value = id;
   row.querySelector('input').checked = checked;
+  row.querySelector('b').dataset.keep = '';
   row.querySelector('b').textContent = label;
   row.querySelector('span').textContent = detail;
   box.append(row);
 }
 async function showLock() {
-  if (computer) { $('lock').hidden = true; return; }
   const l = lockState = await invoke('phone_lock_status').catch(() => null);
   if (!l) return;
   $('lockoff').hidden = l.locked;
@@ -414,6 +425,14 @@ async function showLock() {
     $('lockopen').hidden = !!l.openFor;
     $('lockshut').hidden = !l.openFor;
     $('lockhint').textContent = l.openFor ? 'Everything on this page can be changed now. Removing needs the PIN.' : 'Unlocking opens these settings for 5 minutes.';
+    if (computer) {
+      // No device admin on a computer: say how the lock holds on instead.
+      $('adminrow').querySelector('b').textContent = 'Held for IT';
+      $('admintext').textContent = 'Starts when you sign in, and keeps running when its window is closed.';
+      $('admintext').className = '';
+      $('adminask').hidden = true;
+      return;
+    }
     $('admintext').textContent = l.admin === 'active' ? 'On: OwnDesk can’t be uninstalled.' : 'Off: OwnDesk can still be uninstalled.';
     $('admintext').className = l.admin === 'active' ? '' : 'warn';
     $('adminask').hidden = l.admin === 'active';
@@ -436,11 +455,11 @@ $('lockset').onclick = async () => {
   if (pin !== $('lockpin2').value) return lockSay('The two PINs are not the same.');
   const devices = ticked('lockdevices'), hosts = ticked('lockhosts');
   const drop = $('lockdevices').querySelectorAll('input:not(:checked)').length + $('lockhosts').querySelectorAll('input:not(:checked)').length;
-  if (!confirm(`Lock this phone for ${devices.length} device(s) and ${hosts.length} PC(s)?${drop ? ` ${drop} unticked item(s) will be removed.` : ''} Keep the PIN somewhere safe: it is the only way to change or remove the lock.`)) return;
+  if (!confirm(`Lock this ${computer ? 'computer' : 'phone'} for ${devices.length} device(s) and ${hosts.length} PC(s)?${drop ? ` ${drop} unticked item(s) will be removed.` : ''} Keep the PIN somewhere safe: it is the only way to change or remove the lock.`)) return;
   try {
     await invoke('phone_lock_set', { pin, devices, hosts });
     $('lockpin').value = $('lockpin2').value = '';
-    lockSay('Locked. Accept Android’s device admin prompt if it shows.', 'good');
+    lockSay(computer ? 'Locked. OwnDesk now starts when you sign in.' : 'Locked. Accept Android’s device admin prompt if it shows.', 'good');
     refresh();
   } catch (e) { lockSay(why(e)); }
 };
@@ -451,7 +470,9 @@ $('lockopen').onclick = async () => {
 $('lockshut').onclick = async () => { await invoke('phone_lock_shut'); refresh(); };
 $('lockremove').onclick = async () => {
   lockSay('');
-  if (!confirm('Remove the company lock? The phone keeps its pairings, but anyone holding it can change them and uninstall OwnDesk again.')) return;
+  if (!confirm(computer
+    ? 'Remove the company lock? This computer keeps its pairings, but anyone at it can change them and close OwnDesk again.'
+    : 'Remove the company lock? The phone keeps its pairings, but anyone holding it can change them and uninstall OwnDesk again.')) return;
   try { await invoke('phone_lock_remove', { pin: $('unlockpin').value }); $('unlockpin').value = ''; lockSay('The lock is removed.', 'good'); refresh(); } catch (e) { lockSay(why(e)); }
 };
 $('adminask').onclick = async () => { await invoke('phone_lock_admin').catch(e => lockSay(why(e))); setTimeout(refresh, 1500); };
@@ -529,7 +550,7 @@ function showDevices(devices) {
     const row = document.createElement('div');
     row.className = 'devrow';
     const info = document.createElement('div'); info.className = 'grow';
-    const name = document.createElement('b'); name.textContent = d.name;
+    const name = document.createElement('b'); name.dataset.keep = ''; name.textContent = d.name;
     const meta = document.createElement('div'); meta.className = 'muted';
     meta.textContent = `${ago(d.last_seen)}${d.last_ip ? ` from ${d.last_ip}` : ''}`;
     info.append(name, meta);
@@ -569,6 +590,7 @@ function showLog(entries) {
     const when = new Date(e.time * 1000);
     t.textContent = when.toLocaleString('en-AU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
     const text = document.createElement('span');
+    text.dataset.keep = '';
     text.textContent = `${e.event.replace(/([a-z])([A-Z])/g, '$1 $2')}: ${e.detail}`;
     if (warn.has(e.event)) text.className = 'w';
     li.append(t, text);

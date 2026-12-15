@@ -55,7 +55,10 @@ fn phone_name() -> String {
     })
 }
 
-fn setup() {
+/// Tells the host's store where its folder is. First, before anything that
+/// writes the log or reads the host's files: the store keeps the first folder
+/// it is asked about.
+pub(super) fn setup() {
     SETUP.call_once(|| {
         store::set_platform(store::Platform {
             data_dir: host_dir(),
@@ -224,6 +227,8 @@ fn service_text() -> String {
 /// App start: if the host was on, turn it back on (off the UI thread: it
 /// talks to the Android side, which answers on the UI thread).
 pub fn start_if_enabled() {
+    // Before the log below can be written: the host's folder.
+    setup();
     super::lock::note_tampering();
     if host_dir().join("enabled").exists() || super::lock::locked() {
         tauri::async_runtime::spawn_blocking(|| {
@@ -355,6 +360,10 @@ pub async fn phone_lock_set(pin: String, devices: Vec<String>, hosts: Vec<String
         // The engine records which PCs are kept; trimming this app's own
         // saved-host list is the app's concern, not the shared engine's.
         crate::store::change_hosts(|list| list.retain(|h| hosts.contains(&h.id))).map_err(|e| e.to_string())?;
+        // Linux: from now on the app starts at sign-in, minimised.
+        if cfg!(target_os = "linux") {
+            super::keeprun::reassert(true);
+        }
         start()?;
         #[cfg(target_os = "android")]
         let _ = crate::keystore::host_service(true, &service_text());
@@ -387,6 +396,10 @@ pub async fn phone_lock_shut() -> Value {
 pub async fn phone_lock_remove(pin: String) -> Result<Value, String> {
     setup();
     tauri::async_runtime::spawn_blocking(move || super::lock::remove(&pin)).await.map_err(err)??;
+    // Linux: no longer starts at sign-in.
+    if cfg!(target_os = "linux") {
+        super::keeprun::reassert(false);
+    }
     #[cfg(target_os = "android")]
     let _ = crate::keystore::device_admin("off");
     #[cfg(target_os = "android")]
