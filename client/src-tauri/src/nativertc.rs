@@ -290,8 +290,33 @@ impl Assembler {
 /// What the page gets on its media channel: one byte for the kind, one of
 /// flags (1: a key picture), eight for the time in microseconds, then the
 /// picture or the Opus packet.
-const VIDEO: u8 = 1;
-const SOUND: u8 = 2;
+pub const VIDEO: u8 = 1;
+pub const SOUND: u8 = 2;
+
+/// Where a peer's news and media go: the viewer page (through Tauri channels)
+/// or the terminal viewer (`term`).
+pub trait Sink: Send + Sync {
+    /// What an `RTCPeerConnection` would tell the page: `{"e": "state" | "track" | "open" | "message" | "shut", …}`.
+    fn event(&self, event: Value);
+    /// A whole picture (`VIDEO`, H.264 Annex B) or an Opus packet (`SOUND`).
+    fn media(&self, kind: u8, key: bool, micros: u64, data: &[u8]);
+}
+
+/// The viewer page, through the channels it handed `rtc_open`.
+struct Page {
+    events: Channel<Value>,
+    media: Channel<InvokeResponseBody>,
+}
+
+impl Sink for Page {
+    fn event(&self, event: Value) {
+        let _ = self.events.send(event);
+    }
+
+    fn media(&self, kind: u8, key: bool, micros: u64, data: &[u8]) {
+        let _ = self.media.send(media_message(kind, key, micros, data));
+    }
+}
 
 fn media_message(kind: u8, key: bool, micros: u64, payload: &[u8]) -> InvokeResponseBody {
     let mut message = Vec::with_capacity(10 + payload.len());
@@ -360,8 +385,7 @@ fn runtime() -> Arc<dyn Runtime> {
 }
 
 struct Handler {
-    events: Channel<Value>,
-    media: Channel<InvokeResponseBody>,
+    sink: Arc<dyn Sink>,
     gathered: mpsc::Sender<()>,
     counters: Arc<Counters>,
     key_wanted: Arc<Notify>,
@@ -402,16 +426,16 @@ impl PeerConnectionEventHandler for Handler {
 
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
         if !self.closed.load(Relaxed) {
-            let _ = self.events.send(json!({ "e": "state", "s": state_name(state) }));
+            self.sink.event(json!({ "e": "state", "s": state_name(state) }));
         }
     }
 
     async fn on_track(&self, track: Arc<dyn TrackRemote>) {
         let kind = track.kind().await;
         let Some(&ssrc) = track.ssrcs().await.first() else { return };
-        let (media, counters, closed) = (self.media.clone(), Arc::clone(&self.counters), Arc::clone(&self.closed));
+        let (sink, counters, closed) = (Arc::clone(&self.sink), Arc::clone(&self.counters), Arc::clone(&self.closed));
         if kind == RtpCodecKind::Audio {
-            let _ = self.events.send(json!({ "e": "track", "kind": "audio" }));
+            self.sink.event(json!({ "e": "track", "kind": "audio" }));
             tokio::spawn(async move {
                 let mut clock = Clock::new(48_000);
                 while let Some(event) = track.poll().await {
@@ -423,12 +447,12 @@ impl PeerConnectionEventHandler for Handler {
                         continue;
                     }
                     counters.sound_packets.fetch_add(1, Relaxed);
-                    let _ = media.send(media_message(SOUND, false, clock.micros(packet.header.timestamp), &packet.payload));
+                    sink.media(SOUND, false, clock.micros(packet.header.timestamp), &packet.payload);
                 }
             });
             return;
         }
-        let _ = self.events.send(json!({ "e": "track", "kind": "video" }));
+        self.sink.event(json!({ "e": "track", "kind": "video" }));
         let key_wanted = Arc::clone(&self.key_wanted);
         tokio::spawn(async move {
             let mut assembler = Assembler::new();
@@ -473,7 +497,7 @@ impl PeerConnectionEventHandler for Handler {
                     if picture.key {
                         counters.key_pictures.fetch_add(1, Relaxed);
                     }
-                    let _ = media.send(media_message(VIDEO, picture.key, clock.micros(picture.time), &picture.data));
+                    sink.media(VIDEO, picture.key, clock.micros(picture.time), &picture.data);
                 }
                 // Ask for a key picture, and again if none has come in half a second.
                 if ask && asked.is_none_or(|at| now.duration_since(at) > Duration::from_millis(500)) {
@@ -552,10 +576,13 @@ pub async fn rtc_open(
     events: Channel<Value>,
     media: Channel<InvokeResponseBody>,
 ) -> Result<Value, String> {
-    open(host_id, ice_servers, events, media).await.map_err(|e| fail(0, format!("{e:#}")))
+    open_with(host_id, ice_servers, Arc::new(Page { events, media })).await.map_err(|e| fail(0, format!("{e:#}")))
 }
 
-async fn open(host_id: String, servers: Option<Value>, events: Channel<Value>, media: Channel<InvokeResponseBody>) -> anyhow::Result<Value> {
+/// Makes a peer that will receive `host_id`'s video and sound into `sink`,
+/// and returns `{"id", "offer"}` once its addresses are known. The id is for
+/// `rtc_answer`, `rtc_send`, `rtc_key`, `rtc_stats` and `rtc_close`.
+pub async fn open_with(host_id: String, servers: Option<Value>, sink: Arc<dyn Sink>) -> anyhow::Result<Value> {
     // The host's own network, or the internet when it is reached through a
     // rendezvous server.
     let direct = crate::session(&host_id).and_then(|(_, address)| {
@@ -573,8 +600,7 @@ async fn open(host_id: String, servers: Option<Value>, events: Channel<Value>, m
     let key_wanted = Arc::new(Notify::new());
     let closed = Arc::new(AtomicBool::new(false));
     let handler = Arc::new(Handler {
-        events: events.clone(),
-        media,
+        sink: Arc::clone(&sink),
         gathered: gathered_tx,
         counters: Arc::clone(&counters),
         key_wanted: Arc::clone(&key_wanted),
@@ -599,7 +625,7 @@ async fn open(host_id: String, servers: Option<Value>, events: Channel<Value>, m
     }
     let channel = peer.create_data_channel("input", None).await?;
     {
-        let (channel, events, closed) = (Arc::clone(&channel), events.clone(), Arc::clone(&closed));
+        let (channel, sink, closed) = (Arc::clone(&channel), Arc::clone(&sink), Arc::clone(&closed));
         tokio::spawn(async move {
             while let Some(event) = channel.poll().await {
                 if closed.load(Relaxed) {
@@ -607,13 +633,13 @@ async fn open(host_id: String, servers: Option<Value>, events: Channel<Value>, m
                 }
                 match event {
                     DataChannelEvent::OnOpen => {
-                        let _ = events.send(json!({ "e": "open" }));
+                        sink.event(json!({ "e": "open" }));
                     }
                     DataChannelEvent::OnMessage(message) => {
-                        let _ = events.send(json!({ "e": "message", "d": String::from_utf8_lossy(&message.data) }));
+                        sink.event(json!({ "e": "message", "d": String::from_utf8_lossy(&message.data) }));
                     }
                     DataChannelEvent::OnClose => {
-                        let _ = events.send(json!({ "e": "shut" }));
+                        sink.event(json!({ "e": "shut" }));
                         break;
                     }
                     _ => {}

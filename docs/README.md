@@ -10,6 +10,7 @@
 | [Picture quality](quality.md) | Data saver, Balanced and Best |
 | [Wake-on-LAN](wake-on-lan.md) | Waking a sleeping PC, and the settings it needs |
 | [Tailscale HTTPS](tailscale-https.md) | A trusted certificate for the browser viewer |
+| [Terminal viewer](terminal.md) | `owndesk-term`: a PC in your terminal |
 | [Security](security.md) | How it protects you, and its limits |
 | [Remote unlock](../REMOTE-UNLOCK.md) | How the service reaches the lock screen |
 | [Building](building.md) | Building it yourself, and where the code is |

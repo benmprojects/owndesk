@@ -98,12 +98,16 @@ jobs:
           npm ci
           npx tauri build
 
+      - name: Build the terminal viewer
+        run: cargo build --release --locked --bin owndesk-term --manifest-path client/src-tauri/Cargo.toml
+
       - name: Collect
         run: |
           version=$(sed -n -E 's/.*"version":[[:space:]]*"([^"]+)".*/\1/p' client/src-tauri/tauri.conf.json | head -1)
           mkdir linux-dist
           cp client/src-tauri/target/release/bundle/deb/*.deb "linux-dist/OwnDesk_${version}_amd64.deb"
           cp client/src-tauri/target/release/bundle/appimage/*.AppImage "linux-dist/OwnDesk_${version}_x86_64.AppImage"
+          cp client/src-tauri/target/release/owndesk-term "linux-dist/owndesk-term_${version}_x86_64-linux"
           ls -l linux-dist
 
       - uses: actions/upload-artifact@v4
@@ -199,6 +203,9 @@ jobs:
           npm ci
           npx tauri build
 
+      - name: Build the terminal viewer
+        run: cargo build --release --locked --bin owndesk-term --manifest-path client/src-tauri/Cargo.toml
+
       # Without the keystore (a push to main) the APK is signed with a
       # throwaway debug key; it is only built to check that it builds.
       - name: Build the Android app
@@ -235,6 +242,8 @@ jobs:
           Copy-Item client/src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "dist/OwnDesk_${env:VERSION}.apk"
           Compress-Archive -Path target/release/owndesk.exe, deploy-service.ps1, README.md, REMOTE-UNLOCK.md, LICENSE, NOTICE -DestinationPath "dist/OwnDesk-host_${env:VERSION}_x64.zip"
           Copy-Item "linux-dist/OwnDesk_${env:VERSION}_amd64.deb", "linux-dist/OwnDesk_${env:VERSION}_x86_64.AppImage" dist
+          Copy-Item client/src-tauri/target/release/owndesk-term.exe "dist/owndesk-term_${env:VERSION}_x64.exe"
+          Copy-Item "linux-dist/owndesk-term_${env:VERSION}_x86_64-linux" dist
           node tools/sign-update.mjs $env:VERSION dist "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}" `
             "windows-x64=dist/OwnDesk_${env:VERSION}_x64.msi" "android-arm64=dist/OwnDesk_${env:VERSION}.apk" `
             "linux-x64-deb=dist/OwnDesk_${env:VERSION}_amd64.deb" "linux-x64-appimage=dist/OwnDesk_${env:VERSION}_x86_64.AppImage"

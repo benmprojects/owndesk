@@ -6,6 +6,11 @@ page; the commit messages have the full detail.
 
 ## Unreleased
 
+- **Terminal viewer (`owndesk-term`)** for Windows and Linux: list, pair and
+  connect from a terminal, view only or in control, drawn with Kitty
+  graphics, Sixel or half-block characters. It uses the app's saved PCs.
+- **A tidier session bar on the PC** (dark, rounded, with a timer) and a
+  grouped toolbar in the viewer.
 - **Picture quality:** Data saver (15 frames a second, about 1.5 Mbit/s),
   Balanced (as before) or Best (up to 60 frames a second where the PC keeps
   up), remembered for each PC and changed mid-session.

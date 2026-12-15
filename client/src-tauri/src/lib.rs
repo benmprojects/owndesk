@@ -23,6 +23,9 @@ mod nativertc;
 mod net;
 mod phonehost;
 mod store;
+/// The terminal viewer (`owndesk-term`).
+#[cfg(desktop)]
+pub mod term;
 /// The Windows host, managed from the app ("This PC").
 #[cfg(windows)]
 mod thispc;

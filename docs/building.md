@@ -33,6 +33,7 @@ path if yours is elsewhere.
 | `src/service.rs`, `src/consent.rs`, `src/indicator.rs`, `src/audit.rs` | The service, the consent prompt, the session bar, the event log |
 | `src/appctl.rs` | Being turned on, managed and kept up to date by the app's This PC page |
 | `web/index.html` | The viewer page (built into both the host and the app) |
+| `client/src-tauri/src/term/` | The terminal viewer (`owndesk-term`): commands, decoding, drawing, keys |
 | `client/src-tauri/src/nativertc.rs` | Linux: the app's own WebRTC peer, for a web view that has none |
 | `client/src-tauri/src/phonehost/linuxside.rs` | Linux as a host: the X11 screen, input, clipboard and received files |
 | `client/src-tauri/src/phonehost/linuxportal.rs` | Linux as a host on Wayland: the screen and input through the desktop's portal |

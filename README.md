@@ -46,6 +46,7 @@
 | **Windows** (app and host) | Windows 10 (2004 or later) or 11, x64 | [`OwnDesk_<version>_x64.msi`](https://github.com/benmprojects/owndesk/releases/latest) |
 | **Android** | Android 7+ to control a PC; 11+ to be controlled | [`OwnDesk_<version>.apk`](https://github.com/benmprojects/owndesk/releases/latest) |
 | **Linux** | 64-bit Intel or AMD; Debian, Ubuntu or any distribution | [`.deb`](https://github.com/benmprojects/owndesk/releases/latest) or [`.AppImage`](https://github.com/benmprojects/owndesk/releases/latest) |
+| **Terminal viewer** | Windows or Linux, any terminal | [`owndesk-term`](docs/terminal.md) |
 | **Windows host only** | for a PC that is only controlled | [`OwnDesk-host_<version>_x64.zip`](https://github.com/benmprojects/owndesk/releases/latest) |
 | **Any browser** | nothing to install | open the PC's address, for example `https://<pc>:8080/` |
 
@@ -96,6 +97,9 @@ so there's no warning to click through ([Tailscale HTTPS](docs/tailscale-https.m
   ([more](docs/wake-on-lan.md)).
 - **Link check** explains the connection in plain words: the network, delay,
   lost packets, frame rate and picture quality.
+- **A terminal viewer** too: see and control a PC from a terminal (Kitty
+  graphics, Sixel, or coloured characters in any terminal), even over SSH
+  ([more](docs/terminal.md)).
 - **Updates itself** from signed releases.
 
 <br />
@@ -192,6 +196,7 @@ Run them in an administrator terminal to manage the service. More in
 | [Picture quality](docs/quality.md) | Data saver, Balanced and Best |
 | [Wake-on-LAN](docs/wake-on-lan.md) | Waking a sleeping PC, and the settings it needs |
 | [Tailscale HTTPS](docs/tailscale-https.md) | A trusted certificate for the browser viewer |
+| [Terminal viewer](docs/terminal.md) | `owndesk-term`: a PC in your terminal |
 | [Security](docs/security.md) | How it protects you, and its limits |
 | [Remote unlock](REMOTE-UNLOCK.md) | How the service reaches the lock screen |
 | [Building](docs/building.md) | Building it yourself, and where the code is |
