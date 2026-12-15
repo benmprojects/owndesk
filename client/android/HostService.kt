@@ -82,17 +82,13 @@ class HostService : Service() {
       val builder = Notification.Builder(context, CHANNEL)
       if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_DEFERRED)
       val locked = OwnDeskAdmin.locked(context)
-      // Locked by IT (the company lock): the host stays on, so no Stop button,
-      // and the notification is pared back to one short line with no detail.
-      // Unlocked: a Stop button and the paired-device count. Either way it is
-      // a single collapsed line (no BigTextStyle), so it stays small; Android
-      // still won't let the host run with no notification at all.
-      if (locked) {
-        builder.setContentTitle("OwnDesk")
-      } else {
-        builder.setContentTitle("OwnDesk").setContentText(text)
-        builder.addAction(Notification.Action.Builder(null, "Stop", stop).build())
-      }
+      // Just "OwnDesk", with no detail text, whether locked or not: Android
+      // forces a notification while the host runs, so keep it as small and
+      // quiet as it allows (one line, no BigTextStyle, no paired-device count).
+      // Locked by IT (the company lock): the host can't be stopped from here,
+      // so no Stop button. Unlocked: keep a Stop button to turn sharing off.
+      builder.setContentTitle("OwnDesk")
+      if (!locked) builder.addAction(Notification.Action.Builder(null, "Stop", stop).build())
       return builder
         .setSmallIcon(R.drawable.ic_stat_owndesk)
         .setContentIntent(open)

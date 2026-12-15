@@ -4,6 +4,13 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
+## Unreleased
+
+- **The phone-host notification is just "OwnDesk" now.** It no longer shows the
+  paired-device count when unlocked, matching the company-locked look — only
+  the app name. Unlocked, it still carries a Stop button to turn sharing off;
+  locked, it does not. (Android requires a notification while the host runs.)
+
 ## 0.4.14 (15/12/2026)
 
 - **Company lock, locked: the phone's page is hidden behind the lock.** When
