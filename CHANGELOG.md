@@ -4,7 +4,7 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
-## Unreleased
+## 0.4.11 (15/12/2026)
 
 - **Terminal viewer (`owndesk-term`)** for Windows and Linux: list, pair and
   connect from a terminal, view only or in control, drawn with Kitty
@@ -29,8 +29,11 @@ page; the commit messages have the full detail.
 - **`owndesk status`** prints the service's state, its addresses, paired
   devices, rendezvous server and discovery setting in one go, without
   administrator rights.
-- [SKILL.md](SKILL.md): steps an AI assistant can follow to install and
-  check OwnDesk.
+- [SKILL.md](https://github.com/benmprojects/owndesk/blob/main/SKILL.md):
+  steps an AI assistant can follow to install and check OwnDesk.
+- **A new README and documentation** in [docs/](https://github.com/benmprojects/owndesk/tree/main/docs),
+  and the Windows host zip's `deploy-service.ps1` now finds `owndesk.exe`
+  beside itself.
 
 ## 0.4.10 (14/12/2026)
 
