@@ -29,12 +29,14 @@ Copy-Item 'android\res\*' 'src-tauri\gen\android\app\src\main\res' -Recurse -For
 # broadcasts, which need nothing more); the phone host needs a foreground service (with its
 # notification) and may ask to run unrestricted in the background, and holds
 # a Wi-Fi multicast lock so devices searching the network can find it.
+# Updates install themselves (Updater.kt): after the first, Android 12 and
+# later let them through without asking, given UPDATE_PACKAGES_WITHOUT_USER_ACTION.
 $manifest = 'src-tauri\gen\android\app\src\main\AndroidManifest.xml'
 $xml = Get-Content $manifest -Raw
 $internet = '<uses-permission android:name="android.permission.INTERNET" />'
 foreach ($permission in 'ACCESS_LOCAL_NETWORK', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE',
                         'FOREGROUND_SERVICE_MEDIA_PROJECTION', 'FOREGROUND_SERVICE_MICROPHONE',
-                        'RECORD_AUDIO', 'POST_NOTIFICATIONS', 'REQUEST_INSTALL_PACKAGES',
+                        'RECORD_AUDIO', 'POST_NOTIFICATIONS', 'REQUEST_INSTALL_PACKAGES', 'UPDATE_PACKAGES_WITHOUT_USER_ACTION',
                         'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', 'CHANGE_WIFI_MULTICAST_STATE') {
     $line = "<uses-permission android:name=`"android.permission.$permission`" />"
     if (-not $xml.Contains($line)) { $xml = $xml.Replace($internet, "$internet`n    $line") }
@@ -109,6 +111,15 @@ if (-not $xml.Contains('.OwnDeskAdmin')) {
         </receiver>
 '@
     $xml = $xml.Replace('</application>', "$admin    </application>")
+}
+# Where Android sends the result of installing an update (Updater.kt).
+if (-not $xml.Contains('.InstallResult')) {
+    $result = @'
+        <receiver
+            android:name=".InstallResult"
+            android:exported="false" />
+'@
+    $xml = $xml.Replace('</application>', "$result    </application>")
 }
 [IO.File]::WriteAllText((Resolve-Path $manifest), $xml)
 

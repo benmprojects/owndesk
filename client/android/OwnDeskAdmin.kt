@@ -20,17 +20,20 @@ class OwnDeskAdmin : DeviceAdminReceiver() {
 
     fun locked(context: Context) = java.io.File(context.dataDir, "host/locked").exists()
 
-    // Android's own prompt to make OwnDesk a device admin.
-    fun ask(context: Context) {
-      if (active(context)) return
-      context.startActivity(
+    // Android's own prompt to make OwnDesk a device admin. It must be started
+    // from OwnDesk's own window, in its task: Android (and Samsung's
+    // SecDeviceAdminAdd) closes the prompt straight away if it is asked to
+    // start as a new task ("Cannot start ADD_DEVICE_ADMIN as a new task"), so
+    // that no app can open it out of sight behind something else.
+    fun ask(activity: android.app.Activity) {
+      if (active(activity)) return
+      activity.startActivity(
         Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
-          .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, component(context))
+          .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, component(activity))
           .putExtra(
             DevicePolicyManager.EXTRA_ADD_EXPLANATION,
             "Your IT team has locked OwnDesk on this phone for remote support. This keeps it from being uninstalled by accident.",
-          )
-          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+          ),
       )
     }
 

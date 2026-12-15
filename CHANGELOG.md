@@ -4,6 +4,22 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
+## 0.4.12 (15/12/2026)
+
+- **Company lock: Turn on uninstall protection works.** Android's device
+  admin prompt was asked for as a new task, which Android refuses (it closes
+  the prompt at once), so the button did nothing. It now opens from
+  OwnDesk's own window.
+- **Android updates install the way an app store does** (a PackageInstaller
+  session that says the update comes from a store), not by opening the
+  downloaded file. Android 15 restricts apps installed from a file, device
+  admin included; after one update this way OwnDesk is no longer one of them.
+  The first such update may ask "Update this app?"; later ones go through
+  without asking.
+- **Company lock, locked:** a tidier card (the PIN and Unlock on one line,
+  Remove below), and the phone's activity log is hidden until the PIN opens
+  the settings.
+
 ## 0.4.11 (15/12/2026)
 
 - **Terminal viewer (`owndesk-term`)** for Windows and Linux: list, pair and

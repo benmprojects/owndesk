@@ -277,33 +277,29 @@ class KeystorePlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    // Updates (update.rs): hands a downloaded, verified APK to Android's
-    // installer, which asks the person before installing. The first time,
-    // Android wants OwnDesk allowed as a source of app installs.
+    // Updates (update.rs): installs a downloaded, verified APK through a
+    // PackageInstaller session, as an app store does (Updater.kt says why).
+    // The first time, Android wants OwnDesk allowed as a source of app installs.
     @Command
     fun installApk(invoke: Invoke) {
         val path = invoke.parseArgs(KeystoreData::class.java).data
-        activity.runOnUiThread {
-            try {
-                if (!activity.packageManager.canRequestPackageInstalls()) {
-                    activity.startActivity(
-                        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.packageName))
-                    )
-                    reply(invoke, "allow")
-                    return@runOnUiThread
-                }
-                val uri = androidx.core.content.FileProvider.getUriForFile(
-                    activity, activity.packageName + ".fileprovider", java.io.File(path)
-                )
+        if (!activity.packageManager.canRequestPackageInstalls()) {
+            activity.runOnUiThread {
                 activity.startActivity(
-                    Intent(Intent.ACTION_VIEW)
-                        .setDataAndType(uri, "application/vnd.android.package-archive")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.packageName))
                 )
+                reply(invoke, "allow")
+            }
+            return
+        }
+        // Copying the APK into the session takes a moment: not on the UI thread.
+        Thread {
+            try {
+                Updater.install(activity, path)
                 reply(invoke, "started")
             } catch (e: Exception) {
                 invoke.reject(e.message ?: "could not start the installer")
             }
-        }
+        }.start()
     }
 }

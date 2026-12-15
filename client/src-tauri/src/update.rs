@@ -260,6 +260,18 @@ fn install(app: &AppHandle, installer: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Test builds only: installs an APK already on the phone through the same
+/// path an update takes, so the installer can be tried without publishing a
+/// release. A release build refuses.
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub fn update_install_file(path: String) -> Result<String, String> {
+    if !cfg!(debug_assertions) {
+        return Err("only in test builds".into());
+    }
+    crate::keystore::install_apk(&path).map_err(|e| format!("{e:#}"))
+}
+
 #[cfg(target_os = "android")]
 fn install(_app: &AppHandle, installer: &Path) -> Result<()> {
     match crate::keystore::install_apk(&installer.display().to_string())?.as_str() {

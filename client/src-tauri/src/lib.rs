@@ -719,7 +719,9 @@ pub fn run() {
         phonehost::server::phone_lock_admin,
         update::update_version,
         update::update_check,
-        update::update_install
+        update::update_install,
+        #[cfg(target_os = "android")]
+        update::update_install_file
     ]);
     builder
         .run(tauri::generate_context!())

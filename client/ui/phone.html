@@ -180,17 +180,20 @@
         <div class="grow"><b>Uninstall protection</b><span id="admintext"></span></div>
         <button id="adminask" hidden>Turn on</button>
       </div>
-      <div class="row"><input id="unlockpin" type="password" inputmode="numeric" autocomplete="off" placeholder="Admin PIN" aria-label="Admin PIN"></div>
-      <div class="row">
-        <button id="lockopen" class="primary">Unlock settings for 5 minutes</button>
-        <button id="lockshut" class="ghost" hidden>Lock settings again</button>
+      <div class="row lockpin">
+        <input id="unlockpin" type="password" inputmode="numeric" autocomplete="off" placeholder="Admin PIN" aria-label="Admin PIN">
+        <button id="lockopen" class="primary">Unlock</button>
+        <button id="lockshut" hidden>Lock again</button>
+      </div>
+      <div class="lockfoot">
+        <span class="muted" id="lockhint">Unlocking opens these settings for 5 minutes.</span>
         <button id="lockremove" class="ghost">Remove the lock</button>
       </div>
     </div>
     <div id="lockmsg" class="bad"></div>
   </section>
 
-  <section class="card section">
+  <section class="card section" id="logcard">
     <h2>Recent activity</h2>
     <ul class="log" id="log"></ul>
   </section>
@@ -383,22 +386,25 @@ async function showLock() {
   if (!l) return;
   $('lockoff').hidden = l.locked;
   $('lockon').hidden = !l.locked;
+  // The phone's own log is for IT: hidden while locked, until the PIN opens the settings.
+  $('logcard').hidden = l.locked && !l.openFor;
   // While locked and shut, the page's other changes would only be refused.
   const shut = l.locked && !l.openFor;
   for (const id of ['toggle', 'rename', 'pair', 'visbtn', 'rvoff', 'rvmanual', 'rvsave']) { const b = $(id); if (b) b.disabled = shut; }
   for (const b of document.querySelectorAll('#devices button, #rvoffers button')) b.disabled = shut;
   if (l.locked) {
     const when = new Date(l.since * 1000).toLocaleDateString('en-AU');
+    const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
     $('locktext').textContent = l.openFor
-      ? `Settings unlocked for ${Math.ceil(l.openFor / 60)} more minute(s). ${l.devices.length} device(s) may control this phone; its app keeps ${l.hosts.length} PC(s).`
-      : `Since ${when}. ${l.devices.length} device(s) may control this phone without anyone here; its app keeps ${l.hosts.length} PC(s). Changes need the admin PIN.`;
+      ? `Settings open for ${plural(Math.ceil(l.openFor / 60), 'more minute')}.`
+      : `Since ${when} · ${plural(l.devices.length, 'device')} in control · ${plural(l.hosts.length, 'PC')} in the app`;
     $('lockopen').hidden = !!l.openFor;
     $('lockshut').hidden = !l.openFor;
-    $('admintext').textContent = l.admin === 'active'
-      ? 'On: Android won’t uninstall OwnDesk until this is switched off in Settings.'
-      : 'Off: OwnDesk can be uninstalled. Turn it on and accept Android’s prompt.';
+    $('lockhint').textContent = l.openFor ? 'Everything on this page can be changed now. Removing needs the PIN.' : 'Unlocking opens these settings for 5 minutes.';
+    $('admintext').textContent = l.admin === 'active' ? 'On: OwnDesk can’t be uninstalled.' : 'Off: OwnDesk can still be uninstalled.';
     $('admintext').className = l.admin === 'active' ? '' : 'warn';
     $('adminask').hidden = l.admin === 'active';
+    if (l.admin === 'active' && $('lockmsg').className === 'good') lockSay('');
     return;
   }
   const devices = await invoke('phone_host_devices').catch(() => []);

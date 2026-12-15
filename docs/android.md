@@ -70,6 +70,14 @@ PIN. Locked:
 - OwnDesk becomes a device admin (Android asks once), so Android won't
   uninstall it until that is switched off in Settings.
 
+**Android 15 and later block that for an app installed from a downloaded
+file** ("restricted setting"), and Samsung's One UI 7 and later has no way to
+allow it. OwnDesk's own updates install the way an app store does, so after
+OwnDesk has updated itself once the block is gone, however it was first
+installed. Until then: install it with adb from a computer
+(`adb install -r OwnDesk_<version>.apk`, over USB or Wireless debugging),
+which keeps its data, then turn uninstall protection on.
+
 What it can't do: without a factory reset an app can't be the phone's device
 owner, so someone holding the phone can still switch off the Accessibility
 service or the device admin and then uninstall OwnDesk. The log records it
