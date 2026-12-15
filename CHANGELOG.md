@@ -4,7 +4,7 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
-## Unreleased
+## 0.4.16 (16/12/2026)
 
 - **Company lock on Windows PCs.** This PC now has the Company lock a phone
   has: IT pairs its own devices, ticks the ones that may always control the PC
