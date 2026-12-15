@@ -81,16 +81,23 @@ class HostService : Service() {
       )
       val builder = Notification.Builder(context, CHANNEL)
       if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_DEFERRED)
-      // Locked by IT (the company lock): the host stays on, so no Stop button.
       val locked = OwnDeskAdmin.locked(context)
-      if (!locked) builder.addAction(Notification.Action.Builder(null, "Stop", stop).build())
+      // Locked by IT (the company lock): the host stays on, so no Stop button,
+      // and the notification is pared back to one short line with no detail.
+      // Unlocked: a Stop button and the paired-device count. Either way it is
+      // a single collapsed line (no BigTextStyle), so it stays small; Android
+      // still won't let the host run with no notification at all.
+      if (locked) {
+        builder.setContentTitle("OwnDesk")
+      } else {
+        builder.setContentTitle("OwnDesk").setContentText(text)
+        builder.addAction(Notification.Action.Builder(null, "Stop", stop).build())
+      }
       return builder
         .setSmallIcon(R.drawable.ic_stat_owndesk)
-        .setContentTitle("OwnDesk: this phone can be controlled")
-        .setContentText(text)
-        .setStyle(Notification.BigTextStyle().bigText(text))
         .setContentIntent(open)
         .setOngoing(true)
+        .setShowWhen(false)
         .setCategory(Notification.CATEGORY_SERVICE)
         .setVisibility(Notification.VISIBILITY_SECRET) // not on the lock screen
         .build()

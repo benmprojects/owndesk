@@ -4,6 +4,13 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
+## Unreleased
+
+- **A smaller phone-host notification.** It is one short line now, not an
+  expanded block; while the phone is company-locked it reads just "OwnDesk",
+  with no device count or Stop button. (Android still requires a foreground
+  service to show some notification, and where it sits is up to the phone.)
+
 ## 0.4.12 (15/12/2026)
 
 - **Company lock: Turn on uninstall protection works.** Android's device
