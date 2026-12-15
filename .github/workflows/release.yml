@@ -56,6 +56,9 @@ jobs:
       - name: Install what the build needs
         run: |
           sudo apt-get update
+          # The runner image ships libunwind-14-dev (with its clang), which
+          # conflicts with the libunwind-dev that GStreamer's headers need.
+          sudo apt-get remove -y libunwind-14-dev || true
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev build-essential curl wget file pkg-config nasm \
             libssl-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev \
