@@ -34,7 +34,7 @@ const KEY: &str = include_str!("../update-key.txt");
 /// Which of a release's files is this device's.
 fn platform() -> &'static str {
     if cfg!(windows) {
-        "windows-x64"
+        if cfg!(target_arch = "aarch64") { "windows-arm64" } else { "windows-x64" }
     } else if cfg!(target_os = "android") {
         "android-arm64"
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
@@ -212,7 +212,7 @@ pub async fn update_install(app: AppHandle) -> Result<Value, String> {
             bail!("the update's address is not secure");
         }
         let ending = match platform() {
-            "windows-x64" => "msi",
+            "windows-x64" | "windows-arm64" => "msi",
             "linux-x64-appimage" => "AppImage",
             "linux-x64-deb" => "deb",
             _ => "apk",

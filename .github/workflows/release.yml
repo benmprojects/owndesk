@@ -117,8 +117,101 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The Windows ARM64 app (MSI), host and terminal viewer, cross-built on the
+  # x64 runner and handed to the release job to sign and publish with the rest.
+  # On a push to main it builds (filling the cache) but collects nothing.
+  windows_arm:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CMAKE: cmake
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            client/src-tauri -> target
+          key: arm64
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Version from the tag
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $version = '${{ github.ref_name }}'.TrimStart('v')
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "The tag must look like v1.2.3 (got ${{ github.ref_name }})." }
+          "VERSION=$version" | Add-Content $env:GITHUB_ENV
+          $conf = 'client/src-tauri/tauri.conf.json'
+          (Get-Content $conf -Raw) -replace '"version":\s*"[^"]+"', "`"version`": `"$version`"" | Set-Content $conf -NoNewline
+          foreach ($toml in 'Cargo.toml', 'client/src-tauri/Cargo.toml') {
+            $text = Get-Content $toml -Raw
+            $text = [regex]::new('(?m)^version\s*=\s*"[^"]+"').Replace($text, "version = `"$version`"", 1)
+            Set-Content $toml $text -NoNewline
+          }
+          cargo update --workspace
+          cargo update --workspace --manifest-path client/src-tauri/Cargo.toml
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      # The x64 -> ARM64 cross-compiler environment. ring also needs clang to
+      # assemble for ARM64; the runner image ships LLVM.
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_arm64
+      - name: Put clang on PATH
+        shell: pwsh
+        run: Add-Content $env:GITHUB_PATH 'C:\Program Files\LLVM\bin'
+
+      - name: Build the host
+        run: cargo build --release --locked --target aarch64-pc-windows-msvc
+
+      - name: Build the terminal viewer
+        run: cargo build --release --locked --bin owndesk-term --target aarch64-pc-windows-msvc --manifest-path client/src-tauri/Cargo.toml
+
+      # The app bundles the host from target/release/owndesk.exe (see
+      # tauri.windows.conf.json), so stage the ARM64 host there before bundling.
+      - name: Stage the host for the bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force target/release | Out-Null
+          Copy-Item target/aarch64-pc-windows-msvc/release/owndesk.exe target/release/owndesk.exe -Force
+
+      - name: Build the app
+        working-directory: client
+        run: |
+          npm ci
+          npx tauri build --target aarch64-pc-windows-msvc
+
+      - name: Collect
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory win-arm-dist | Out-Null
+          Copy-Item (Get-ChildItem client/src-tauri/target/aarch64-pc-windows-msvc/release/bundle/msi/*.msi | Select-Object -First 1) "win-arm-dist/OwnDesk_${env:VERSION}_arm64.msi"
+          Copy-Item client/src-tauri/target/aarch64-pc-windows-msvc/release/owndesk-term.exe "win-arm-dist/owndesk-term_${env:VERSION}_arm64.exe"
+          Compress-Archive -Path target/aarch64-pc-windows-msvc/release/owndesk.exe, deploy-service.ps1, README.md, REMOTE-UNLOCK.md, LICENSE, NOTICE -DestinationPath "win-arm-dist/OwnDesk-host_${env:VERSION}_arm64.zip"
+          Get-ChildItem win-arm-dist
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: windows-arm-app
+          path: win-arm-dist/
+          if-no-files-found: error
+          retention-days: 7
+
   release:
-    needs: linux
+    needs: [linux, windows_arm]
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -230,6 +323,13 @@ jobs:
           name: linux-app
           path: linux-dist
 
+      - name: Fetch the Windows ARM64 app
+        if: github.ref_type == 'tag'
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-arm-app
+          path: win-arm-dist
+
       - name: Collect and sign
         if: github.ref_type == 'tag'
         shell: pwsh
@@ -244,8 +344,9 @@ jobs:
           Copy-Item "linux-dist/OwnDesk_${env:VERSION}_amd64.deb", "linux-dist/OwnDesk_${env:VERSION}_x86_64.AppImage" dist
           Copy-Item client/src-tauri/target/release/owndesk-term.exe "dist/owndesk-term_${env:VERSION}_x64.exe"
           Copy-Item "linux-dist/owndesk-term_${env:VERSION}_x86_64-linux" dist
+          Copy-Item "win-arm-dist/OwnDesk_${env:VERSION}_arm64.msi", "win-arm-dist/OwnDesk-host_${env:VERSION}_arm64.zip", "win-arm-dist/owndesk-term_${env:VERSION}_arm64.exe" dist
           node tools/sign-update.mjs $env:VERSION dist "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}" `
-            "windows-x64=dist/OwnDesk_${env:VERSION}_x64.msi" "android-arm64=dist/OwnDesk_${env:VERSION}.apk" `
+            "windows-x64=dist/OwnDesk_${env:VERSION}_x64.msi" "windows-arm64=dist/OwnDesk_${env:VERSION}_arm64.msi" "android-arm64=dist/OwnDesk_${env:VERSION}.apk" `
             "linux-x64-deb=dist/OwnDesk_${env:VERSION}_amd64.deb" "linux-x64-appimage=dist/OwnDesk_${env:VERSION}_x86_64.AppImage"
 
       - name: Publish the release
