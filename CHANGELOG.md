@@ -4,6 +4,27 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
+## Unreleased
+
+- **Company lock on Windows PCs.** This PC now has the Company lock a phone
+  has: IT pairs its own devices, ticks the ones that may always control the PC
+  (control and unattended, including at the lock screen), sets an admin PIN
+  and locks it. From then on every change to the host — pairing, removing a
+  device, permissions, the rendezvous server, turning it off — needs the PIN,
+  which opens the settings for 5 minutes. Locked and shut, the page shows only
+  the lock, with a ⋮ in the corner for the PIN. The command line follows the
+  same lock (`owndesk status` says when it is on).
+- **A locked PC holds on to its host for IT.** The OwnDesk service refuses to
+  be stopped while locked, Windows restarts it within seconds if it is ended,
+  it sets itself back if someone sets it not to start with Windows, and
+  uninstalling the app leaves it running. Each such step is written to the
+  host's log. Someone who administers the PC can still get past this (for
+  example by deleting its files); the log and the PC going offline are what IT
+  sees then. The service now also restarts by itself after a crash, locked or
+  not.
+- **The unlock box explains itself.** The ⋮ menu's explanation line ("Enter the
+  admin PIN…") was hidden on a locked phone; it shows now.
+
 ## 0.4.15 (15/12/2026)
 
 - **Windows on ARM is now a published, auto-updating build.** ARM64 Windows PCs

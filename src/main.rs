@@ -19,6 +19,9 @@ mod indicator;
 mod input;
 mod keys;
 mod library;
+/// The company lock: IT's settings, behind an admin PIN (shared with the app).
+#[allow(dead_code)]
+mod lock;
 mod privacy;
 mod quality;
 mod rendezvous;
@@ -1006,6 +1009,15 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some("uninstall-service") => {
+            // The company lock keeps the host for IT: removing it needs the
+            // admin PIN first, as turning it off does in the app.
+            if !lock::open() {
+                anyhow::bail!(
+                    "This PC is locked by your IT team, so its host can't be removed. \
+                     Unlock it in the OwnDesk app (This PC > Company lock) with the admin PIN, \
+                     then run this again within 5 minutes."
+                );
+            }
             service::uninstall()?;
             println!("OwnDesk service stopped and removed.");
             return Ok(());

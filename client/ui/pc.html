@@ -22,12 +22,22 @@
 <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
 <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 9.5a14 14 0 0 1 19 0M5.5 12.8a9.5 9.5 0 0 1 13 0M8.6 16a5 5 0 0 1 6.8 0"/><circle cx="12" cy="19.2" r=".9"/></symbol>
 <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.6 2.4 4 5.6 4 9s-1.4 6.6-4 9c-2.6-2.4-4-5.6-4-9s1.4-6.6 4-9z"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+<symbol id="i-dots" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/></symbol>
 </svg>
 <main>
   <button id="back" class="ghost back"><svg class="i"><use href="#i-back"/></svg>Your PCs</button>
   <div class="phead">
     <div class="hicon"><svg class="i"><use href="#i-monitor"/></svg></div>
-    <div><h1>This PC</h1><p>Let your other devices see and control this PC, including at the lock screen.</p></div>
+    <div class="grow"><h1>This PC</h1><p>Let your other devices see and control this PC, including at the lock screen.</p></div>
+    <button id="menu" class="ghost icon" hidden title="Unlock settings" aria-label="Unlock settings"><svg class="i"><use href="#i-dots"/></svg></button>
+    <div id="unlockpop" class="pop" hidden>
+      <b>Unlock settings</b>
+      <p>Enter the admin PIN to change this PC’s settings. Windows asks for administrator approval too.</p>
+      <input id="poppin" type="password" inputmode="numeric" autocomplete="off" placeholder="Admin PIN" aria-label="Admin PIN">
+      <div class="row"><button id="popopen" class="primary">Unlock</button></div>
+      <div id="popmsg" class="bad"></div>
+    </div>
   </div>
 
   <section class="card section">
@@ -122,6 +132,43 @@
     <div id="devices"></div>
   </section>
   </div>
+
+  <section class="card section" id="lock" hidden>
+    <h2>Company lock</h2>
+    <div id="lockoff">
+      <p class="lead">For a PC your organisation owns: IT pairs its own devices, then locks it. Locked, the devices ticked below can
+        always see and control this PC without anyone here (unattended), including at the lock screen, and every change, turning
+        the host off included, needs the admin PIN. Devices not ticked are removed.</p>
+      <div class="note">Locked, the OwnDesk service refuses to be stopped, Windows restarts it if it is ended, and uninstalling the
+        app leaves it running. Someone who administers this PC can still get past that, for example by deleting its files; each
+        step like that is logged, and the PC drops offline for IT.</div>
+      <h3 class="sub">Devices that may control this PC</h3>
+      <div class="opts" id="lockdevices"></div>
+      <div class="row"><input id="lockpin" type="password" inputmode="numeric" autocomplete="new-password" placeholder="Admin PIN (6 or more)" aria-label="Admin PIN"></div>
+      <div class="row"><input id="lockpin2" type="password" inputmode="numeric" autocomplete="new-password" placeholder="The PIN again" aria-label="The admin PIN again"></div>
+      <button id="lockset" class="primary"><svg class="i"><use href="#i-lock"/></svg>Lock this PC</button>
+    </div>
+    <div id="lockon" hidden>
+      <div class="check">
+        <svg class="i"><use href="#i-lock"/></svg>
+        <div class="grow"><b id="locktitle">Locked by your IT team</b><span id="locktext"></span></div>
+      </div>
+      <div class="check">
+        <svg class="i"><use href="#i-shield"/></svg>
+        <div class="grow"><b>Held for IT</b><span>The service can’t be stopped, restarts if it is ended, and stays when the app is uninstalled.</span></div>
+      </div>
+      <div class="row lockpin">
+        <input id="unlockpin" type="password" inputmode="numeric" autocomplete="off" placeholder="Admin PIN" aria-label="Admin PIN">
+        <button id="lockopen" class="primary">Unlock</button>
+        <button id="lockshut" hidden>Lock again</button>
+      </div>
+      <div class="lockfoot">
+        <span class="muted" id="lockhint">Unlocking opens these settings for 5 minutes.</span>
+        <button id="lockremove" class="ghost">Remove the lock</button>
+      </div>
+    </div>
+    <div id="lockmsg" class="bad"></div>
+  </section>
 </main>
 
 <script>
@@ -164,6 +211,7 @@ async function change(request, where = say) {
 let status = null;
 function show(s) {
   status = s;
+  showLock(s);
   const on = s.service === 'running';
   const host = s.host;
   $('name').textContent = s.name || 'This PC';
@@ -354,6 +402,98 @@ function showDevices(devices) {
     box.append(row);
   }
 }
+
+// ── the company lock ─────────────────────────────────────────────────────────
+// A PC the organisation owns, locked by IT (see lock.rs in the host). Each
+// lock action goes through the host with administrator approval, like every
+// other change here. Locked and shut, the page shows only this card; the ⋮ in
+// the header takes the admin PIN, which opens everything for 5 minutes.
+let lockState = null;
+let shownLockDevices = '';
+const lockSay = (text, kind = 'bad') => { $('lockmsg').textContent = text; $('lockmsg').className = kind; };
+const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+function showLock(s) {
+  const l = lockState = s.lock || s.host?.lock || null;
+  const hostOn = s.service === 'running' && !!s.host;
+  // Locking needs the host on (and a host new enough to know the lock); a
+  // lock already in place shows whatever the service is doing.
+  $('lock').hidden = !(l?.locked || (hostOn && l));
+  const shut = !!(l?.locked && !l.openFor);
+  document.body.classList.toggle('locked-shut', shut);
+  $('menu').hidden = !shut;
+  if (!shut) { $('unlockpop').hidden = true; $('popmsg').textContent = ''; }
+  if ($('lock').hidden) return;
+  $('lockoff').hidden = l.locked;
+  $('lockon').hidden = !l.locked;
+  if (l.locked) {
+    shownLockDevices = '';
+    const when = new Date(l.since * 1000).toLocaleDateString('en-AU');
+    $('locktext').textContent = l.openFor
+      ? `Settings open for ${plural(Math.ceil(l.openFor / 60), 'more minute')}.`
+      : `Since ${when} · ${plural(l.devices.length, 'device')} in control`;
+    $('lockopen').hidden = !!l.openFor;
+    $('lockshut').hidden = !l.openFor;
+    $('lockhint').textContent = l.openFor ? 'Everything on this page can be changed now. Removing needs the PIN.' : 'Unlocking opens these settings for 5 minutes.';
+    return;
+  }
+  // Not locked: offer the paired devices as IT's. Redraw only when the list
+  // changes, so ticks the person changed survive the page's refreshes.
+  const devices = s.host.devices;
+  const key = JSON.stringify(devices.map(d => [d.id, d.name]));
+  if (key === shownLockDevices) return;
+  shownLockDevices = key;
+  const box = $('lockdevices');
+  box.textContent = '';
+  if (!devices.length) { box.innerHTML = '<p class="muted">Pair IT’s devices first (Pair a device, above).</p>'; return; }
+  for (const d of devices) {
+    const row = document.createElement('label');
+    row.className = 'opt';
+    row.innerHTML = '<input type="checkbox" autocomplete="off" checked><div><b></b><span>Gets control and unattended access.</span></div>';
+    row.querySelector('input').value = d.id;
+    row.querySelector('b').textContent = d.name;
+    box.append(row);
+  }
+}
+$('lockset').onclick = async () => {
+  lockSay('');
+  const pin = $('lockpin').value;
+  if (pin !== $('lockpin2').value) return lockSay('The two PINs are not the same.');
+  const devices = [...$('lockdevices').querySelectorAll('input:checked')].map(i => i.value);
+  const drop = $('lockdevices').querySelectorAll('input:not(:checked)').length;
+  if (!confirm(`Lock this PC for ${plural(devices.length, 'device')}?${drop ? ` ${plural(drop, 'unticked device')} will be removed.` : ''} Keep the PIN somewhere safe: it is the only way to change or remove the lock.`)) return;
+  if (await change({ do: 'lock-set', pin, devices }, lockSay)) {
+    $('lockpin').value = $('lockpin2').value = '';
+    lockSay('Locked.', 'good');
+  }
+};
+$('lockopen').onclick = async () => {
+  lockSay('');
+  if (await change({ do: 'lock-open', pin: $('unlockpin').value }, lockSay)) $('unlockpin').value = '';
+};
+$('lockshut').onclick = () => change({ do: 'lock-shut' }, lockSay);
+$('lockremove').onclick = async () => {
+  lockSay('');
+  if (!confirm('Remove the company lock? This PC keeps its paired devices, but anyone who administers it can change them and turn the host off again.')) return;
+  if (await change({ do: 'lock-remove', pin: $('unlockpin').value }, lockSay)) {
+    $('unlockpin').value = '';
+    lockSay('The lock is removed.', 'good');
+  }
+};
+// The ⋮ in the header: the one way in while this PC is locked and shut.
+$('menu').onclick = e => {
+  e.stopPropagation();
+  const p = $('unlockpop');
+  p.hidden = !p.hidden;
+  if (!p.hidden) { $('popmsg').textContent = ''; $('poppin').focus(); }
+};
+document.addEventListener('click', e => {
+  if (!$('unlockpop').hidden && !$('unlockpop').contains(e.target) && e.target !== $('menu')) $('unlockpop').hidden = true;
+});
+const popSay = (text, kind) => { $('popmsg').textContent = text; $('popmsg').className = kind === 'bad' ? 'bad' : 'muted'; };
+$('popopen').onclick = async () => {
+  if (await change({ do: 'lock-open', pin: $('poppin').value }, popSay)) { $('poppin').value = ''; $('unlockpop').hidden = true; }
+};
+$('poppin').onkeydown = e => { if (e.key === 'Enter') $('popopen').click(); };
 
 refresh();
 </script>

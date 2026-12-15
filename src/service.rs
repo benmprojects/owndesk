@@ -41,8 +41,9 @@ use windows::Win32::System::Services::{
     CloseServiceHandle, CreateServiceW, DeleteService, OpenSCManagerW, OpenServiceW,
     RegisterServiceCtrlHandlerExW, SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW,
     ControlService, QueryServiceStatus, ENUM_SERVICE_TYPE, SC_MANAGER_ALL_ACCESS,
-    SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS, SERVICE_AUTO_START,
-    SERVICE_CONTROL_SESSIONCHANGE, SERVICE_CONTROL_STOP, SERVICE_ERROR_NORMAL,
+    SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS,
+    SERVICE_AUTO_START, SERVICE_CONTROL_SESSIONCHANGE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP,
+    SERVICE_ERROR_NORMAL,
     SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE,
     SERVICE_STATUS_HANDLE, SERVICE_STOPPED, SERVICE_STOP_PENDING, SERVICE_TABLE_ENTRYW,
     SERVICE_WIN32_OWN_PROCESS,
@@ -222,9 +223,13 @@ pub fn uninstall() -> Result<()> {
             .context("the OwnDesk service is not installed")?;
 
         let mut status = SERVICE_STATUS::default();
-        let _ = ControlService(service, SERVICE_CONTROL_STOP, &mut status);
-        // Give it a moment to stop before deleting.
-        for _ in 0..20 {
+        // Give it a moment to stop before deleting. A company-locked service
+        // accepts the stop only once the lock is opened with the admin PIN,
+        // which it notices within a second or so, so ask again a few times.
+        for i in 0..30 {
+            if i % 5 == 0 {
+                let _ = ControlService(service, SERVICE_CONTROL_STOP, &mut status);
+            }
             if QueryServiceStatus(service, &mut status).is_ok()
                 && status.dwCurrentState == SERVICE_STOPPED
             {
@@ -286,7 +291,17 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
         STATUS_HANDLE.store(handle.0 as isize, Ordering::SeqCst);
 
         report_status(SERVICE_START_PENDING, 0, 3000);
-        report_status(SERVICE_RUNNING, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SESSIONCHANGE, 0);
+        // The company lock: a fresh start shuts its settings again, notes a
+        // stop that wasn't one, and keeps Windows restarting the service if
+        // it is ended.
+        crate::lock::clear_session();
+        note_unclean_stop();
+        if let Err(e) = ensure_recovery() {
+            log(&format!("could not set the service to restart if it is ended: {e:#}"));
+        }
+        let stoppable = may_stop();
+        STOPPABLE.store(stoppable, Ordering::SeqCst);
+        report_status(SERVICE_RUNNING, accepted(stoppable), 0);
         log("reported RUNNING; entering service loop");
 
         // A panic must never cross this `extern "system"` boundary — that aborts
@@ -303,6 +318,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
         }
 
         log("service loop exited; reporting STOPPED");
+        note_clean_stop();
         report_status(SERVICE_STOPPED, 0, 0);
     }
 }
@@ -315,6 +331,18 @@ unsafe extern "system" fn control_handler(
 ) -> u32 {
     match control {
         SERVICE_CONTROL_STOP => {
+            // Windows only sends a stop the service said it accepts, but the
+            // lock may have shut in between: refuse it then.
+            if !may_stop() {
+                log("company lock: a request to stop the service was refused");
+                return 120; // ERROR_CALL_NOT_IMPLEMENTED
+            }
+            STOP.store(true, Ordering::SeqCst);
+            unsafe { report_status(SERVICE_STOP_PENDING, 0, 3000) };
+        }
+        // Windows is shutting down or restarting: always stop, cleanly, so
+        // the next start doesn't take it for the service having been ended.
+        SERVICE_CONTROL_SHUTDOWN => {
             STOP.store(true, Ordering::SeqCst);
             unsafe { report_status(SERVICE_STOP_PENDING, 0, 3000) };
         }
@@ -353,6 +381,160 @@ unsafe fn report_status(state: SERVICE_STATUS_CURRENT_STATE, accepted: u32, wait
     }
 }
 
+// ── the company lock (see lock.rs) ──────────────────────────────────────────
+//
+// While this PC is company-locked the service holds on for IT as well as an
+// ordinary program can against the PC's own administrators:
+//   * it refuses to be stopped (Windows greys out Stop, and `sc stop` fails)
+//     until the lock is opened with the admin PIN or removed;
+//   * Windows restarts it if it is ended anyway (set on itself at start, so
+//     installs from before this version get it too, and kept that way);
+//   * if it is set not to start with Windows, it sets that back;
+//   * a stop that wasn't one (ended, or the PC lost power) goes in the log.
+// An administrator can still get past all of that (disable and end it in the
+// same half minute, or delete its files); the log and the PC dropping offline
+// are what IT sees then.
+
+/// Whether the service has told Windows it may be stopped.
+static STOPPABLE: AtomicBool = AtomicBool::new(true);
+/// Set just before the service's own update restart (appctl), which may stop
+/// it even while the PC is company-locked.
+static SELF_RESTART: AtomicBool = AtomicBool::new(false);
+
+/// The service may be stopped while the company lock is off or opened with
+/// the admin PIN, and for its own update restart.
+fn may_stop() -> bool {
+    SELF_RESTART.load(Ordering::SeqCst) || crate::lock::open()
+}
+
+/// What the service tells Windows it accepts.
+fn accepted(stoppable: bool) -> u32 {
+    SERVICE_ACCEPT_SESSIONCHANGE | SERVICE_ACCEPT_SHUTDOWN | if stoppable { SERVICE_ACCEPT_STOP } else { 0 }
+}
+
+/// Tells Windows again what the service accepts, if the lock has changed it.
+fn refresh_stoppable() {
+    let want = may_stop();
+    if STOPPABLE.swap(want, Ordering::SeqCst) != want {
+        unsafe { report_status(SERVICE_RUNNING, accepted(want), 0) };
+        log(if want { "company lock: the service may be stopped again" } else { "company lock: the service now refuses to be stopped" });
+    }
+}
+
+/// For the update restart: lets that one stop through.
+pub fn allow_stop_for_restart() {
+    SELF_RESTART.store(true, Ordering::SeqCst);
+    STOPPABLE.store(true, Ordering::SeqCst);
+    unsafe { report_status(SERVICE_RUNNING, accepted(true), 0) };
+}
+
+/// Present while the service runs; removed when it stops cleanly.
+fn running_marker() -> PathBuf {
+    crate::store::data_dir().join("service-running")
+}
+
+/// At start: a marker left from last time means the service didn't stop
+/// cleanly. On a company-locked PC that is worth a line in the log.
+fn note_unclean_stop() {
+    let marker = running_marker();
+    if marker.exists() && crate::lock::locked() {
+        crate::audit::record(
+            crate::audit::Event::Changed,
+            "the OwnDesk host service stopped without shutting down while this PC is company-locked (it was ended, or the PC lost power); it has started again",
+        );
+    }
+    let _ = crate::store::write_atomic(&marker, b"");
+}
+
+fn note_clean_stop() {
+    let _ = std::fs::remove_file(running_marker());
+}
+
+/// Has Windows restart the service if it ends without being stopped (ended,
+/// or a crash): after 5 s, 5 s, then 30 s, counting afresh each day.
+fn ensure_recovery() -> Result<()> {
+    use windows::Win32::System::Services::{
+        ChangeServiceConfig2W, SC_ACTION, SC_ACTION_RESTART, SC_MANAGER_CONNECT, SERVICE_CHANGE_CONFIG,
+        SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_FAILURE_ACTIONSW, SERVICE_START,
+    };
+    unsafe {
+        let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT).context("could not open the service manager")?;
+        let name = wide(SERVICE_NAME);
+        // Restart actions need the right to start the service as well as to
+        // change it: without SERVICE_START Windows refuses them (access denied).
+        let service = match OpenServiceW(scm, PCWSTR(name.as_ptr()), SERVICE_CHANGE_CONFIG | SERVICE_START) {
+            Ok(service) => service,
+            Err(e) => {
+                let _ = CloseServiceHandle(scm);
+                return Err(e).context("could not open the OwnDesk service");
+            }
+        };
+        let mut actions = [
+            SC_ACTION { Type: SC_ACTION_RESTART, Delay: 5_000 },
+            SC_ACTION { Type: SC_ACTION_RESTART, Delay: 5_000 },
+            SC_ACTION { Type: SC_ACTION_RESTART, Delay: 30_000 },
+        ];
+        let failure = SERVICE_FAILURE_ACTIONSW {
+            dwResetPeriod: 24 * 60 * 60,
+            lpRebootMsg: PWSTR::null(),
+            lpCommand: PWSTR::null(),
+            cActions: actions.len() as u32,
+            lpsaActions: actions.as_mut_ptr(),
+        };
+        let set = ChangeServiceConfig2W(service, SERVICE_CONFIG_FAILURE_ACTIONS, Some(&failure as *const _ as *const c_void));
+        let _ = CloseServiceHandle(service);
+        let _ = CloseServiceHandle(scm);
+        set.context("could not set the restart actions")?;
+    }
+    Ok(())
+}
+
+/// While company-locked: if someone has set the service not to start with
+/// Windows, sets it back and says so in the log.
+fn keep_automatic() {
+    use windows::Win32::System::Services::{
+        ChangeServiceConfigW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW, SC_MANAGER_CONNECT, SERVICE_CHANGE_CONFIG,
+        SERVICE_ERROR, SERVICE_NO_CHANGE, SERVICE_QUERY_CONFIG,
+    };
+    unsafe {
+        let Ok(scm) = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) else { return };
+        let name = wide(SERVICE_NAME);
+        let Ok(service) = OpenServiceW(scm, PCWSTR(name.as_ptr()), SERVICE_QUERY_CONFIG | SERVICE_CHANGE_CONFIG) else {
+            let _ = CloseServiceHandle(scm);
+            return;
+        };
+        // Room for the structure and its strings; u64s keep it aligned.
+        let mut buffer = vec![0u64; 1024];
+        let config = buffer.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW;
+        let mut needed = 0u32;
+        let queried = QueryServiceConfigW(service, Some(config), (buffer.len() * 8) as u32, &mut needed).is_ok();
+        if queried && (*config).dwStartType != SERVICE_AUTO_START {
+            let fixed = ChangeServiceConfigW(
+                service,
+                ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE),
+                SERVICE_AUTO_START,
+                SERVICE_ERROR(SERVICE_NO_CHANGE),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                None,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                PCWSTR::null(),
+            );
+            let note = if fixed.is_ok() {
+                "the OwnDesk host service had been set not to start with Windows while this PC is company-locked; it was set back to start automatically"
+            } else {
+                "the OwnDesk host service has been set not to start with Windows while this PC is company-locked, and could not be set back"
+            };
+            log(note);
+            crate::audit::record(crate::audit::Event::Changed, note);
+        }
+        let _ = CloseServiceHandle(service);
+        let _ = CloseServiceHandle(scm);
+    }
+}
+
 /// Keeps one helper process alive in the active console session, relaunching it
 /// when the session or its desktop changes, and a window helper alive as the
 /// signed-in user whenever there is one.
@@ -367,8 +549,22 @@ fn service_loop() {
     let mut upkeep = crate::appctl::Upkeep::new();
     // Ctrl+Alt+Del for a viewer: Windows takes it from the service only.
     let sas = std::thread::spawn(|| crate::keys::serve_ctrl_alt_del(&STOP, log));
+    // The company lock's own upkeep, every half minute (see below).
+    let mut next_lock_check = Instant::now();
 
     while !STOP.load(Ordering::SeqCst) {
+        // Whether Windows may stop the service follows the company lock.
+        refresh_stoppable();
+        if Instant::now() >= next_lock_check {
+            next_lock_check = Instant::now() + Duration::from_secs(30);
+            if crate::lock::locked() {
+                keep_automatic();
+                if let Err(e) = ensure_recovery() {
+                    log(&format!("could not keep the service restarting if it is ended: {e:#}"));
+                }
+            }
+        }
+
         match upkeep.tick(&|line| log(line)) {
             crate::appctl::Outcome::Nothing => {}
             // The restart arrives as an ordinary stop request.

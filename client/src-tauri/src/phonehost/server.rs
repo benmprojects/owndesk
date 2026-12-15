@@ -63,6 +63,8 @@ fn setup() {
             seal: crate::store::protect,
             unseal: crate::store::unprotect,
         });
+        // A fresh run of the app shuts the Company lock settings again.
+        super::lock::clear_session();
     });
 }
 
@@ -350,6 +352,9 @@ pub async fn phone_lock_set(pin: String, devices: Vec<String>, hosts: Vec<String
     setup();
     tauri::async_runtime::spawn_blocking(move || {
         super::lock::set(&pin, &devices, &hosts)?;
+        // The engine records which PCs are kept; trimming this app's own
+        // saved-host list is the app's concern, not the shared engine's.
+        crate::store::change_hosts(|list| list.retain(|h| hosts.contains(&h.id))).map_err(|e| e.to_string())?;
         start()?;
         #[cfg(target_os = "android")]
         let _ = crate::keystore::host_service(true, &service_text());

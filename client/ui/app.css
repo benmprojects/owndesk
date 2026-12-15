@@ -133,8 +133,8 @@ label { display:block; color:var(--dim); font-size:13px; font-weight:500; margin
 .pop .bad:empty { display:none; }
 .pop .bad { margin-top:8px; color:var(--bad); font-size:13px; }
 /* Company lock, shut: nothing of "this phone" shows but the lock card itself. */
-body.locked-shut main > section.card:not(#lock) { display:none; }
-body.locked-shut .phead p { display:none; }
+body.locked-shut main > section.card:not(#lock), body.locked-shut #whenon { display:none; }
+body.locked-shut .phead > .grow p { display:none; }
 body.locked-shut #lockon .lockpin, body.locked-shut #lockon .lockfoot { display:none; }
 .phead h1 { font-size:21px; font-weight:600; letter-spacing:-.01em; margin:0; }
 .phead p { color:var(--dim); margin:2px 0 0; }

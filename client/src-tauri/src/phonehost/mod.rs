@@ -56,7 +56,10 @@ pub mod linuxportal;
 #[cfg(target_os = "linux")]
 pub mod linuxsound;
 pub mod server;
-/// The company lock: IT's settings, behind an admin PIN.
+/// The company lock: IT's settings, behind an admin PIN. The engine is shared
+/// with the PC host crate and lives beside the host's `store.rs`; here it is
+/// reached as `phonehost::lock`.
+#[path = "../../../../src/lock.rs"]
 pub mod lock;
 pub mod session;
 pub mod transfer;

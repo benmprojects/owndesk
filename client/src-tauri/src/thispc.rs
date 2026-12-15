@@ -58,7 +58,12 @@ pub async fn pc_status() -> Value {
     tauri::async_runtime::spawn_blocking(|| {
         let service = service_state();
         // The file outlives the service; it only describes a running host.
-        let host = if service == "running" { status_file() } else { None };
+        let published = status_file();
+        // The company lock, though, is shown whatever the service is doing:
+        // a locked PC whose service has stopped needs the admin PIN to bring
+        // it back, so the page must still offer the way in.
+        let lock = published.as_ref().and_then(|h| h.get("lock")).filter(|l| l["locked"] == true).cloned();
+        let host = if service == "running" { published } else { None };
         let current = host.as_ref().and_then(|h| h["rendezvous"]["url"].as_str()).map(str::to_string);
         // Servers this app knows from the hosts it is paired with, as one-tap choices.
         let mut offers: Vec<Value> = Vec::new();
@@ -74,6 +79,7 @@ pub async fn pc_status() -> Value {
             "service": service,
             "name": std::env::var("COMPUTERNAME").unwrap_or_else(|_| "This PC".into()),
             "host": host,
+            "lock": lock,
             "offers": offers,
             "app_version": env!("CARGO_PKG_VERSION"),
         })

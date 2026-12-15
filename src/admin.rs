@@ -86,6 +86,17 @@ pub fn print_pairing(code: &str, perms: store::Perms, minutes: u64, port: u16, a
 pub fn run(args: &[String]) -> Result<()> {
     let command = args.first().map(String::as_str).unwrap_or("");
     let rest = &args[1..];
+    // The company lock (lock.rs): the command line follows the same lock as
+    // the app. While this PC is locked, a change needs the settings opened
+    // with the admin PIN first; the opening is shared, so open it in the app
+    // and the command line may change things for those few minutes too.
+    if changes_settings(command, rest.first().map(String::as_str)) && !crate::lock::open() {
+        bail!(
+            "This PC is locked by your IT team, so its host settings can't be changed here. \
+             Unlock them in the OwnDesk app (This PC > Company lock) with the admin PIN, \
+             then run this again within 5 minutes."
+        );
+    }
     match command {
         "pair" => pair(rest),
         "devices" => list(),
@@ -96,6 +107,17 @@ pub fn run(args: &[String]) -> Result<()> {
         "status" => status(),
         "tailscale-cert" => tailscale_cert_command(rest),
         _ => bail!("unknown command {command}"),
+    }
+}
+
+/// Whether `owndesk <command> <word> …` changes the host's settings (and so
+/// follows the company lock), as opposed to only showing them.
+fn changes_settings(command: &str, word: Option<&str>) -> bool {
+    match command {
+        "pair" | "revoke" | "set" => true,
+        "rendezvous" => matches!(word, Some("set" | "off")),
+        "discovery" | "tailscale-cert" => matches!(word, Some("on" | "off")),
+        _ => false,
     }
 }
 
@@ -364,6 +386,11 @@ fn describe_status(status: &serde_json::Value) -> Vec<String> {
     if let Some(version) = status["version"].as_str() {
         lines.push(format!("  Version: {version}"));
     }
+    if status["lock"]["locked"] == true {
+        let devices = status["lock"]["devices"].as_array().map_or(0, Vec::len);
+        let open = status["lock"]["openFor"].as_u64().map(|s| format!(", settings open for {}:{:02}", s / 60, s % 60)).unwrap_or_default();
+        lines.push(format!("  Company lock: on, for {devices} IT device(s){open}. Changes need the admin PIN (OwnDesk app, This PC)."));
+    }
     let port = status["port"].as_u64().unwrap_or(0);
     let addresses: Vec<String> = status["addresses"]
         .as_array()
@@ -415,6 +442,50 @@ fn capital(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The company lock gates every command that changes something, and only
+    /// those: showing the settings stays open while locked.
+    #[test]
+    fn the_lock_gates_changes_and_only_changes() {
+        for (command, word) in [
+            ("pair", None),
+            ("pair", Some("--unattended")),
+            ("revoke", Some("abc")),
+            ("set", Some("abc")),
+            ("rendezvous", Some("set")),
+            ("rendezvous", Some("off")),
+            ("discovery", Some("on")),
+            ("discovery", Some("off")),
+            ("tailscale-cert", Some("on")),
+            ("tailscale-cert", Some("off")),
+        ] {
+            assert!(changes_settings(command, word), "{command} {word:?} changes settings");
+        }
+        for (command, word) in [
+            ("devices", None),
+            ("status", None),
+            ("rendezvous", None),
+            ("rendezvous", Some("status")),
+            ("discovery", None),
+            ("discovery", Some("status")),
+            ("tailscale-cert", None),
+            ("tailscale-cert", Some("status")),
+        ] {
+            assert!(!changes_settings(command, word), "{command} {word:?} only shows");
+        }
+    }
+
+    #[test]
+    fn status_says_when_the_company_lock_is_on() {
+        let off = describe_status(&serde_json::json!({ "version": "1.0.0", "lock": { "locked": false } }));
+        assert!(!off.iter().any(|l| l.contains("Company lock")), "{off:?}");
+        let on = describe_status(&serde_json::json!({
+            "version": "1.0.0",
+            "lock": { "locked": true, "devices": ["aa", "bb"], "openFor": 125 }
+        }));
+        let line = on.iter().find(|l| l.contains("Company lock")).expect("a lock line");
+        assert!(line.contains("2 IT device(s)") && line.contains("open for 2:05"), "{line}");
+    }
 
     #[test]
     fn status_says_what_the_service_published() {

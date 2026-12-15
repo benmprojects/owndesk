@@ -37,7 +37,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use crate::audit::{self, Event};
-use crate::{admin, rendezvous, service, store};
+use crate::{admin, lock, rendezvous, service, store};
 
 /// The copy the app's installer owns.
 pub const PAYLOAD: &str = "owndesk-host.exe";
@@ -93,7 +93,40 @@ fn handle(request: &Value) -> Result<Value> {
     }
     let flag = |name: &str, default: bool| request[name].as_bool().unwrap_or(default);
     let text = |name: &str| request[name].as_str().unwrap_or_default().to_string();
-    match request["do"].as_str().unwrap_or_default() {
+    let action = request["do"].as_str().unwrap_or_default();
+    // The company lock (see lock.rs): while this PC is locked, every change
+    // needs the admin PIN first, which opens the settings for a few minutes.
+    // The lock's own requests check the PIN themselves. Turning the host on
+    // stays allowed only to bring back a service that has gone missing.
+    let exempt = matches!(action, "lock-set" | "lock-open" | "lock-shut" | "lock-remove") || (action == "on" && !service::exists());
+    if !exempt {
+        lock::guard().map_err(|e| anyhow!(e))?;
+    }
+    match action {
+        "lock-set" => {
+            if !service::exists() {
+                bail!("Turn this PC's host on first, then lock it: a locked PC keeps its host running for IT.");
+            }
+            let devices: Vec<String> = request["devices"]
+                .as_array()
+                .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            // A PC has no list of PCs it may connect to; that is the app's own.
+            lock::set(&text("pin"), &devices, &[]).map_err(|e| anyhow!(e))?;
+            Ok(publish_lock_now())
+        }
+        "lock-open" => {
+            lock::unlock_for_a_while(&text("pin")).map_err(|e| anyhow!(e))?;
+            Ok(publish_lock_now())
+        }
+        "lock-shut" => {
+            lock::shut();
+            Ok(publish_lock_now())
+        }
+        "lock-remove" => {
+            lock::remove(&text("pin")).map_err(|e| anyhow!(e))?;
+            Ok(publish_lock_now())
+        }
         "on" => {
             turn_on()?;
             Ok(json!({}))
@@ -244,11 +277,20 @@ pub struct Upkeep {
     /// A payload that was swapped in already (so a failed restart isn't retried for ever).
     tried: Option<[u8; 32]>,
     missing_since: Option<Instant>,
+    /// The app is gone but the PC is company-locked, and that has been logged.
+    kept_while_locked: bool,
 }
 
 impl Upkeep {
     pub fn new() -> Upkeep {
-        Upkeep { next: Instant::now() + Duration::from_secs(20), own: None, seen: None, tried: None, missing_since: None }
+        Upkeep {
+            next: Instant::now() + Duration::from_secs(20),
+            own: None,
+            seen: None,
+            tried: None,
+            missing_since: None,
+            kept_while_locked: false,
+        }
     }
 
     pub fn tick(&mut self, log: &dyn Fn(&str)) -> Outcome {
@@ -274,6 +316,17 @@ impl Upkeep {
             if since.elapsed() < Duration::from_secs(120) {
                 return Outcome::Nothing;
             }
+            if lock::locked() {
+                // A company-locked PC keeps its host for IT even without the
+                // app. Reinstalling the app (and removing the lock there with
+                // the admin PIN) is how it is taken off for good.
+                if !self.kept_while_locked {
+                    self.kept_while_locked = true;
+                    log("the OwnDesk app was uninstalled, but this PC is company-locked: the host keeps running");
+                    audit::record(Event::Changed, "the OwnDesk app was uninstalled while this PC is company-locked; the host service keeps running for IT");
+                }
+                return Outcome::Nothing;
+            }
             log("the OwnDesk app has been uninstalled; removing the host service too");
             return match remove_self(&me, &dir) {
                 Ok(()) => Outcome::Removed,
@@ -285,6 +338,7 @@ impl Upkeep {
             };
         };
         self.missing_since = None;
+        self.kept_while_locked = false;
 
         // Wait until the file has stopped changing (the installer may still be writing it).
         let stamp = (meta.len(), meta.modified().ok());
@@ -323,6 +377,9 @@ fn swap_and_restart(me: &Path, dir: &Path, payload: &Path) -> Result<()> {
         let _ = std::fs::rename(&old, me);
         return Err(e).context("could not copy the new program into place");
     }
+    // A company-locked service refuses to be stopped; its own update restart
+    // is the exception.
+    crate::service::allow_stop_for_restart();
     std::process::Command::new("cmd")
         .args(["/c", "net stop owndesk & net start owndesk"])
         .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
@@ -348,6 +405,19 @@ fn remove_self(me: &Path, dir: &Path) -> Result<()> {
 }
 
 // ── status for the app ──────────────────────────────────────────────────────
+
+/// After a change to the company lock: the lock's state, also written straight
+/// into the published status (the service rewrites the rest every few
+/// seconds), so the This PC page doesn't show the old state in between.
+fn publish_lock_now() -> Value {
+    let lock = lock::status();
+    let path = public_dir().join("status.json");
+    if let Some(mut status) = std::fs::read(&path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) {
+        status["lock"] = lock.clone();
+        let _ = store::write_atomic(&path, status.to_string().as_bytes());
+    }
+    lock
+}
 
 pub(crate) fn public_dir() -> PathBuf {
     let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
@@ -390,6 +460,8 @@ pub async fn publish_status(fingerprint: String, port: u16) {
             "discovery": { "visible": crate::discovery::visible(), "listening": crate::discovery::listening(), "port": crate::discovery::PORT },
             "tailscale_https": crate::tailcert::public_status(port),
             "managed": managed(),
+            // The company lock, for the This PC page (no PIN or hash here).
+            "lock": lock::status(),
         })
         .to_string();
         if status != written && store::write_atomic(&path, status.as_bytes()).is_ok() {
