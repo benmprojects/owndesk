@@ -125,16 +125,31 @@
 
   /* The stream. */
   #stage { position:fixed; inset:0; display:none; flex-direction:column; background:#000; }
-  #bar { display:flex; align-items:center; gap:2px; padding:5px 8px; background:var(--bg); border-bottom:1px solid var(--line); flex:none; }
-  #bar .title { flex:1; min-width:60px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500; padding:0 8px; }
-  #bar .stats { color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap; padding:3px 9px;
-    background:var(--subtle); border-radius:999px; margin-right:6px; flex:none; }
-  .tb { background:transparent; border-color:transparent; color:var(--dim); padding:7px 10px; gap:6px; flex:none; white-space:nowrap; }
+  /* The toolbar: who you're connected to on the left, the tools in groups on the right, Disconnect apart. */
+  #bar { display:flex; align-items:center; gap:8px; min-height:48px; padding:6px 10px 6px 14px; flex:none;
+    background:linear-gradient(#141a22, #10151b); border-bottom:1px solid rgba(255,255,255,.07); box-shadow:0 1px 0 rgba(0,0,0,.5); }
+  #bar .who { display:flex; align-items:center; gap:9px; min-width:0; flex:0 1 auto; }
+  #bar .live { width:8px; height:8px; border-radius:50%; flex:none; background:var(--good); box-shadow:0 0 0 3px rgba(76,196,124,.18); }
+  #bar .live.paused { background:var(--warn); box-shadow:0 0 0 3px rgba(226,169,59,.2); animation:blink 1.2s ease-in-out infinite; }
+  @keyframes blink { 50% { opacity:.35; } }
+  #bar .host { font-weight:600; white-space:nowrap; }
+  #bar .host:empty { display:none; }
+  #bar .title { min-width:40px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dim); }
+  #bar .host:not(:empty) + .title::before { content:"/"; color:var(--faint); margin-right:9px; }
+  /* The screen picker already names what is open. */
+  #bar:has(#source:not([hidden])) .title { display:none; }
+  #bar .stats { color:var(--faint); font-size:12px; font-variant-numeric:tabular-nums; white-space:nowrap; flex:none; }
+  #bar .spacer { flex:1; min-width:0; }
+  #bar .grp { display:flex; align-items:center; gap:2px; padding:3px; border-radius:12px; flex:none;
+    background:rgba(255,255,255,.04); border:1px solid rgba(255,255,255,.05); }
+  #bar .grp:not(:has(> :not([hidden]))) { display:none; }
+  .tb { background:transparent; border-color:transparent; color:var(--dim); padding:6px 9px; gap:6px; flex:none; white-space:nowrap; border-radius:9px; font-size:13.5px; }
   .tb:hover { background:var(--hover); color:var(--text); }
   .tb.on { background:var(--accent-soft); color:var(--accent-text); }
-  .tb.danger:hover { background:var(--bad-soft); color:var(--bad); }
-  #bar select { font:inherit; font-size:13.5px; color:inherit; background:var(--surface); border:1px solid var(--line-strong);
-    border-radius:9px; padding:6px 8px; max-width:24vw; min-width:0; cursor:pointer; margin-right:4px; }
+  #bar #leave { color:var(--bad); background:rgba(255,125,115,.08); border:1px solid rgba(255,125,115,.3); padding:7px 13px; margin-left:2px; }
+  #bar #leave:hover { background:#c4362b; border-color:#c4362b; color:#fff; }
+  #bar select { font:inherit; font-size:13.5px; color:inherit; background:rgba(255,255,255,.05); border:1px solid var(--line-strong);
+    border-radius:9px; padding:6px 8px; max-width:24vw; min-width:0; cursor:pointer; }
   #bar select:hover { border-color:var(--accent); }
   #view { flex:1; min-height:0; position:relative; touch-action:none; outline:none; overflow:hidden; }
   video { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; background:#000; transform-origin:0 0; }
@@ -315,11 +330,12 @@
   .history tr:hover td { background:var(--subtle); }
 
   /* Labels only when there is room for all of them; icons (with tooltips) otherwise. */
-  @media (max-width:1180px) {
-    #bar .lbl { display:none; }
-    .tb { padding:8px; }
+  @media (max-width:1560px) {
+    #bar .grp .lbl { display:none; }
+    #bar .grp .tb { padding:7px; }
   }
   @media (max-width:820px) { #bar .stats { display:none; } }
+  @media (max-width:700px) { #bar #leave .lbl { display:none; } #bar #leave { padding:7px; } }
   @media (max-width:600px) {
     #picker { padding:12px 14px 32px; }
     #bar .stats { display:none; }
@@ -413,19 +429,26 @@
 
 <div id="stage">
   <div id="bar">
-    <span class="title" id="title"></span>
-    <span class="stats" id="stats"></span>
+    <div class="who" title="Connected"><span class="live" id="live"></span><span class="host" id="hostname"></span><span class="title" id="title"></span></div>
     <select id="source" title="Switch to another screen or window" hidden></select>
+    <span class="stats" id="stats"></span>
+    <span class="spacer"></span>
+    <div class="grp">
     <button id="nextscreen" class="tb" title="Next screen (Ctrl+Alt+Right; Ctrl+Alt+Left for the previous one)" hidden><svg class="i"><use href="#i-switch"/></svg><span class="lbl">Next screen</span></button>
     <button id="fit" class="tb" title="Zoom back out to fit the screen" hidden><svg class="i"><use href="#i-zoom"/></svg><span class="lbl">Fit</span></button>
     <button id="touchmode" class="tb" hidden></button>
+    </div>
+    <div class="grp">
     <button id="sendfiles" class="tb" title="Send files to the PC's Downloads folder (or drop them on the picture)" hidden><svg class="i"><use href="#i-upload"/></svg><span class="lbl">Send files</span></button>
     <button id="filesbtn" class="tb" title="Look through the PC's folders, and copy files and folders both ways" hidden><svg class="i"><use href="#i-folder"/></svg><span class="lbl">Files</span></button>
+    </div>
+    <div class="grp">
     <button id="linkbtn" class="tb" title="Check the link (Ctrl+Alt+L)"><svg class="i"><use href="#i-pulse"/></svg><span class="lbl">Link</span></button>
     <button id="soundbar" class="tb soundbtn" title="Sound from the PC"></button>
     <button id="keysbtn" class="tb" title="Send a key combination (Ctrl+Alt+Del, Alt+Tab…), or lock the PC"><svg class="i"><use href="#i-keys"/></svg><span class="lbl">Keys</span></button>
     <button id="kbd" class="tb" title="Show the on-screen keyboard"><svg class="i"><use href="#i-keyboard"/></svg><span class="lbl">Keyboard</span></button>
     <button id="full" class="tb" title="Full screen"><svg class="i"><use href="#i-expand"/></svg><span class="lbl">Full screen</span></button>
+    </div>
     <button id="leave" class="tb danger" title="Disconnect"><svg class="i"><use href="#i-power"/></svg><span class="lbl">Disconnect</span></button>
   </div>
   <div id="top"><button id="cap"><img id="capicon" alt="" hidden><span id="captitle"></span><span id="capcount" hidden></span><svg class="i"><use href="#i-down"/></svg></button></div>
@@ -684,6 +707,7 @@ async function authenticate() {
 
 async function signIn() {
   $('ptitle').textContent = identity.host || 'Your PC';
+  $('hostname').textContent = identity.host || '';
   sub.textContent = 'Signing in…';
   msg.textContent = 'If this PC asks first, someone there has 30 seconds to allow it.';
   try {
@@ -725,6 +749,7 @@ async function startNative() {
     token = 'app';
     showWho(r);
     $('ptitle').textContent = r.host;
+    $('hostname').textContent = r.host;
     sub.textContent = 'Pick a screen or an app to stream.';
     document.title = `${r.host} · OwnDesk`;
     await loadWindows();
@@ -1098,6 +1123,8 @@ async function connect(w) {
     pc.onconnectionstatechange = () => {
       if (pc !== me) return;
       const state = me.connectionState;
+      $('live').classList.toggle('paused', state !== 'connected');
+      $('live').parentElement.title = state === 'connected' ? 'Connected' : 'Reconnecting…';
       if (state === 'connected') {
         if (paused) { clearTimeout(paused); paused = null; hideXfer(); }
       } else if (state === 'disconnected') {
