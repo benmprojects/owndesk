@@ -4,7 +4,7 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
-## Unreleased
+## 0.4.17 (17/12/2026)
 
 - **Fixed: a PC that could no longer be reached after privacy mode.** Turning
   privacy mode on could leave the part of the host that runs as the signed-in
