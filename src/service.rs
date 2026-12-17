@@ -67,6 +67,11 @@ pub const WINDOW_HELPER_PORT: u16 = 18080;
 pub const KEY_ON_STDIN: &str = "-";
 /// How often to try starting the window helper while nobody is signed in.
 const WINDOW_HELPER_RETRY: Duration = Duration::from_secs(5);
+/// How often the window helper is asked whether it still answers, how long it
+/// gets, and how many times in a row it may fail before it is replaced.
+const HEALTH_EVERY: Duration = Duration::from_secs(15);
+const HEALTH_LIMIT: Duration = Duration::from_secs(5);
+const HEALTH_STRIKES: u32 = 3;
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -535,6 +540,50 @@ fn keep_automatic() {
     }
 }
 
+/// Whether whatever listens on `port` of this PC answers a web request at all
+/// (any answer will do, so no key is needed). A stuck helper still accepts the
+/// connection, because Windows does that for it, but never says anything.
+fn answers(port: u16, limit: Duration) -> bool {
+    use std::io::{Read, Write};
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&address, limit) else { return false };
+    let _ = stream.set_read_timeout(Some(limit));
+    let _ = stream.set_write_timeout(Some(limit));
+    let asked = stream.write_all(b"GET /api/health HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n");
+    asked.is_ok() && stream.read(&mut [0u8; 16]).is_ok_and(|n| n > 0)
+}
+
+/// Follows whether the window helper answers, asking on a thread of its own so
+/// the service never waits for it.
+struct Health {
+    asking: Option<std::thread::JoinHandle<bool>>,
+    next: Instant,
+    strikes: u32,
+}
+
+impl Health {
+    fn new() -> Health {
+        Health { asking: None, next: Instant::now() + HEALTH_EVERY, strikes: 0 }
+    }
+
+    /// Called every turn of the service's loop. True when the helper has
+    /// stopped answering and should be replaced.
+    fn stuck(&mut self) -> bool {
+        if self.asking.as_ref().is_some_and(|asking| asking.is_finished()) {
+            let answered = self.asking.take().is_some_and(|asking| asking.join().unwrap_or(false));
+            self.note(answered);
+            self.next = Instant::now() + HEALTH_EVERY;
+        } else if self.asking.is_none() && Instant::now() >= self.next {
+            self.asking = std::thread::Builder::new().spawn(|| answers(WINDOW_HELPER_PORT, HEALTH_LIMIT)).ok();
+        }
+        self.strikes >= HEALTH_STRIKES
+    }
+
+    fn note(&mut self, answered: bool) {
+        self.strikes = if answered { 0 } else { self.strikes + 1 };
+    }
+}
+
 /// Keeps one helper process alive in the active console session, relaunching it
 /// when the session or its desktop changes, and a window helper alive as the
 /// signed-in user whenever there is one.
@@ -542,6 +591,7 @@ fn service_loop() {
     let mut helper: Option<(PROCESS_INFORMATION, u32)> = None; // (process, session id)
     let mut window_helper: Option<(PROCESS_INFORMATION, u32)> = None;
     let mut next_window_try = Instant::now();
+    let mut window_health = Health::new();
     let mut last_window_error: Option<String> = None;
     // Shared by the two helpers only; see the module notes.
     let internal_key = crate::generate_key();
@@ -583,7 +633,13 @@ fn service_loop() {
         // start it while nobody is signed in (it needs a signed-in user).
         let window_dead = window_helper.as_ref().is_some_and(|(pi, _)| !unsafe { is_running(pi.hProcess) });
         let window_moved = window_helper.as_ref().is_some_and(|(_, sid)| *sid != session);
-        if dirty || window_dead || window_moved {
+        // Running but no longer answering is as good as dead: every device
+        // that connects would wait for it.
+        let window_stuck = window_helper.is_some() && window_health.stuck();
+        if window_stuck && !window_dead {
+            log("the window helper stopped answering; replacing it");
+        }
+        if dirty || window_dead || window_moved || window_stuck {
             if let Some((pi, _)) = window_helper.take() {
                 unsafe { stop_process(&pi) };
             }
@@ -594,6 +650,7 @@ fn service_loop() {
                 Ok(pi) => {
                     log(&format!("window helper launched in session {session}, pid {}", pi.dwProcessId));
                     window_helper = Some((pi, session));
+                    window_health = Health::new();
                     last_window_error = None;
                 }
                 Err(e) => {
@@ -779,6 +836,41 @@ unsafe fn launch_in_console_session(session: u32, internal_key: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stuck helper: Windows accepts the connection, nothing ever answers.
+    #[test]
+    fn a_helper_that_never_answers_is_noticed() {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        assert!(!answers(silent.local_addr().unwrap().port(), Duration::from_millis(300)));
+    }
+
+    #[test]
+    fn any_answer_means_the_helper_is_well() {
+        use std::io::{Read, Write};
+        let helper = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = helper.local_addr().unwrap().port();
+        let serving = std::thread::spawn(move || {
+            let (mut stream, _) = helper.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 512]);
+            let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\n\r\n");
+        });
+        assert!(answers(port, Duration::from_secs(5)));
+        serving.join().unwrap();
+    }
+
+    #[test]
+    fn only_failures_in_a_row_replace_the_helper() {
+        let mut health = Health::new();
+        health.note(false);
+        health.note(false);
+        assert!(!health.stuck());
+        health.note(true);
+        health.note(false);
+        health.note(false);
+        assert!(!health.stuck(), "an answer in between starts the count again");
+        health.note(false);
+        assert!(health.stuck());
+    }
 
     /// Starts a real window helper the way the service does (as this account
     /// instead of the signed-in user) and checks that the key reached it down

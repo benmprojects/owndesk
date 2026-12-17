@@ -4,6 +4,16 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
+## Unreleased
+
+- **Fixed: a PC that could no longer be reached after privacy mode.** Turning
+  privacy mode on could leave the part of the host that runs as the signed-in
+  user stuck, with the black cover still on the PC's screens. From then on
+  devices could sign in, but screens took most of a minute to open or never
+  did, over Tailscale and the rendezvous server alike.
+- **A stuck host puts itself right.** The service now checks that this part
+  still answers, and replaces it within about a minute if it doesn't.
+
 ## 0.4.16 (16/12/2026)
 
 - **Company lock on Windows PCs.** This PC now has the Company lock a phone

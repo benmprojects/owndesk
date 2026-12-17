@@ -845,6 +845,26 @@ struct BarRequest {
     control: bool,
 }
 
+/// Makes something that waits for a window's thread, both to make and to drop,
+/// without holding up the threads that answer requests: one window that got
+/// stuck would otherwise stop the whole window helper answering.
+async fn off_runtime<T: Send + 'static>(make: impl FnOnce() -> Option<T> + Send + 'static) -> Option<DropElsewhere<T>> {
+    // Wrapped on that thread, so it is dropped elsewhere even if the caller
+    // has gone by the time it is ready.
+    tokio::task::spawn_blocking(move || make().map(|made| DropElsewhere(Some(made)))).await.ok().flatten()
+}
+
+/// Drops what it holds on a thread of its own.
+struct DropElsewhere<T: Send + 'static>(Option<T>);
+
+impl<T: Send + 'static> Drop for DropElsewhere<T> {
+    fn drop(&mut self) {
+        if let Some(held) = self.0.take() {
+            let _ = std::thread::Builder::new().name("window-close".into()).spawn(move || drop(held));
+        }
+    }
+}
+
 /// In the window helper (the user's session): shows the session bar for as
 /// long as the LocalSystem helper holds this request open. Answers
 /// "disconnect" if the person clicks Disconnect. If the caller goes away, the
@@ -855,10 +875,12 @@ async fn session_bar_internal(headers: HeaderMap, Json(request): Json<BarRequest
     }
     let (clicked_tx, clicked_rx) = tokio::sync::oneshot::channel::<()>();
     let name = store::clean_name(&request.name);
-    let shown = indicator::show(&name, request.control, Box::new(move || {
-        let _ = clicked_tx.send(());
-    }));
-    let Some(_bar) = shown else {
+    let shown = off_runtime(move || {
+        indicator::show(&name, request.control, Box::new(move || {
+            let _ = clicked_tx.send(());
+        }))
+    });
+    let Some(_bar) = shown.await else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "could not show the session bar").into_response();
     };
     match clicked_rx.await {
@@ -874,7 +896,7 @@ async fn privacy_cover_internal(headers: HeaderMap) -> Response {
     if !authorised(&headers) {
         return denied();
     }
-    let Some(_cover) = privacy::cover() else {
+    let Some(_cover) = off_runtime(privacy::cover).await else {
         return (StatusCode::INTERNAL_SERVER_ERROR, "could not cover the screens").into_response();
     };
     std::future::pending::<Response>().await

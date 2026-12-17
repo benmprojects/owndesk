@@ -47,8 +47,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, HC_ACTION, HWND_TOPMOST, KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED, LLMHF_INJECTED, LWA_ALPHA, MSG,
     MSLLHOOKSTRUCT, PostThreadMessageW, RegisterClassW, SetWindowsHookExW, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
     UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL,
-    SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW,
+    SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_SHOWWINDOW,
     SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowPos, TranslateMessage,
     WDA_EXCLUDEFROMCAPTURE, WM_PAINT, WM_QUIT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -175,15 +175,29 @@ unsafe fn on_top(cover: HWND) {
     unsafe {
         let (x, y, width, height) = all_screens();
         let _ = SetWindowPos(cover, Some(HWND_TOPMOST), x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        let mut bar = None;
-        while let Ok(next) = FindWindowExW(None, bar, w!("owndesk-session-bar"), None) {
-            if next.is_invalid() {
-                break;
-            }
-            let _ = SetWindowPos(next, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            bar = Some(next);
+        // The bar is several windows. They are all found first and only then
+        // lifted: "the next one" follows the order on screen, so lifting each
+        // as it is found puts it back in front of the search, which then never
+        // ends. Lifted from the back, they keep their order. Not waiting for
+        // the bar's own thread (ASYNC) means it can't hold this one up.
+        for window in session_bar_windows().into_iter().rev() {
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+            let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
         }
     }
+}
+
+/// The session bar's windows, front to back. Ends even if the order on screen
+/// changes meanwhile: it stops at a window it has already seen.
+unsafe fn session_bar_windows() -> Vec<HWND> {
+    let mut found: Vec<HWND> = Vec::new();
+    while let Ok(next) = unsafe { FindWindowExW(None, found.last().copied(), w!("owndesk-session-bar"), None) } {
+        if next.is_invalid() || found.contains(&next) {
+            break;
+        }
+        found.push(next);
+    }
+    found
 }
 
 unsafe extern "system" fn cover_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -529,5 +543,26 @@ mod tests {
         drop(cover);
         let after = unsafe { FindWindowExW(None, None, w!("owndesk-privacy-cover"), None) };
         assert!(!after.is_ok_and(|window| !window.is_invalid()), "the cover is gone");
+    }
+
+    /// The session bar is several windows, and the cover lifts them all above
+    /// itself: that must come to an end. (It once went round them forever, and
+    /// the window helper stopped answering.) Covers the real screens for a
+    /// second: `cargo test --release -- --ignored the_cover_shows`
+    #[test]
+    #[ignore]
+    fn the_cover_shows_over_the_session_bar() {
+        let bar = crate::indicator::show("Test device", true, Box::new(|| {})).expect("the bar shows");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let cover = cover();
+            let _ = tx.send(cover.is_some());
+            std::thread::sleep(Duration::from_secs(1)); // several turns of its timer
+            drop(cover);
+            let _ = tx.send(true);
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true), "the cover came up over the bar");
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true), "the cover went away again");
+        drop(bar);
     }
 }
