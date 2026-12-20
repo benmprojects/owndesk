@@ -4,7 +4,7 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
-## Unreleased
+## 0.4.18 (20/12/2026)
 
 - **Fixed: a screen that always streamed black.** On a PC where a monitor
   uses advanced colour (auto colour management, HDR or a 10-bit desktop),
