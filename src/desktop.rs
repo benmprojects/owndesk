@@ -30,9 +30,16 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
     ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
 };
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+};
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter,
     IDXGIDevice, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_ACCESS_FLAGS, GetUserObjectInformationW, OpenInputDesktop,
@@ -268,10 +275,14 @@ struct OutputCapture {
     duplication: IDXGIOutputDuplication,
     /// Where this monitor sits on the desktop.
     rect: Rect,
-    staging: Option<(ID3D11Texture2D, u32, u32)>,
+    /// A CPU-readable texture to copy frames into, and the size and format
+    /// it was made for.
+    staging: Option<(ID3D11Texture2D, u32, u32, DXGI_FORMAT)>,
     /// The monitor's latest full image, tight BGRA rows of `size.0` pixels.
     image: Vec<u8>,
     size: (usize, usize),
+    /// Whether a frame in a format other than BGRA has been logged yet.
+    told_format: bool,
 }
 
 impl OutputCapture {
@@ -313,8 +324,26 @@ impl OutputCapture {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             frame.GetDesc(&mut desc);
 
-            // A CPU-readable copy of the frame, rebuilt when the size changes.
-            let need_new = self.staging.as_ref().is_none_or(|(_, w, h)| *w != desc.Width || *h != desc.Height);
+            // On a monitor with advanced colour (a 16-bit floating point
+            // desktop), the first frame of a new duplication can be an empty
+            // picture in that 16-bit format; the real frames after it are
+            // BGRA. Only BGRA is read as BGRA. (Copying the empty frame used
+            // to set the staging texture up for the 16-bit format, every
+            // later BGRA frame then failed to copy into it, and the monitor
+            // stayed black.)
+            if !is_bgra(desc.Format) {
+                if !std::mem::replace(&mut self.told_format, true) {
+                    hlog(&format!("capture: skipping frames of {:?} in format {:?}", self.rect, desc.Format));
+                }
+                return Ok(false);
+            }
+
+            // A CPU-readable copy of the frame, rebuilt when the size or the
+            // format changes.
+            let need_new = self
+                .staging
+                .as_ref()
+                .is_none_or(|(_, w, h, f)| (*w, *h, *f) != (desc.Width, desc.Height, desc.Format));
             if need_new {
                 let staging_desc = D3D11_TEXTURE2D_DESC {
                     Usage: D3D11_USAGE_STAGING,
@@ -327,9 +356,9 @@ impl OutputCapture {
                 };
                 let mut texture: Option<ID3D11Texture2D> = None;
                 device.CreateTexture2D(&staging_desc, None, Some(&mut texture))?;
-                self.staging = Some((texture.unwrap(), desc.Width, desc.Height));
+                self.staging = Some((texture.unwrap(), desc.Width, desc.Height, desc.Format));
             }
-            let (staging, _, _) = self.staging.as_ref().unwrap();
+            let (staging, ..) = self.staging.as_ref().unwrap();
 
             context.CopyResource(staging, &frame);
 
@@ -391,12 +420,24 @@ impl Duplication {
         for (output, monitor) in attached {
             let duplication = unsafe { output.DuplicateOutput(&device) }
                 .map_err(|e| anyhow!("could not duplicate {}: {e}", monitor.name))?;
+            // Duplication hands over a picture only when something on the
+            // monitor changes, and the first one can be empty (see `copy`),
+            // so a still monitor could stay blank. Start from a snapshot,
+            // which also has Windows send duplication a real frame at once.
+            let (image, size) = match unsafe { snapshot(monitor.rect) } {
+                Some(image) => (image, (monitor.rect.width as usize, monitor.rect.height as usize)),
+                None => {
+                    hlog(&format!("capture: no starting snapshot of {}", monitor.name));
+                    (Vec::new(), (0, 0))
+                }
+            };
             outputs.push(OutputCapture {
                 duplication,
                 rect: monitor.rect,
                 staging: None,
-                image: Vec::new(),
-                size: (0, 0),
+                image,
+                size,
+                told_format: false,
             });
         }
         let bounds = outputs.iter().map(|o| o.rect).reduce(Rect::union).unwrap_or_default();
@@ -415,6 +456,66 @@ impl Duplication {
             }
         }
         Ok(changed)
+    }
+}
+
+/// Whether frames in `format` are read as 8-bit BGRA.
+fn is_bgra(format: DXGI_FORMAT) -> bool {
+    format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+}
+
+/// What `rect` of the desktop shows right now, as tight BGRA rows, read with
+/// GDI from the desktop this thread is on (see `run`).
+unsafe fn snapshot(rect: Rect) -> Option<Vec<u8>> {
+    let (width, height) = (rect.width as usize, rect.height as usize);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    unsafe {
+        let screen = GetDC(None);
+        if screen.is_invalid() {
+            return None;
+        }
+        let memory = CreateCompatibleDC(Some(screen));
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: rect.width,
+                biHeight: -rect.height, // top-down rows
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let mut out = None;
+        if !memory.is_invalid()
+            && let Ok(bitmap) = CreateDIBSection(Some(memory), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+        {
+            let previous = SelectObject(memory, HGDIOBJ(bitmap.0));
+            let copied = BitBlt(memory, 0, 0, rect.width, rect.height, Some(screen), rect.left, rect.top, SRCCOPY | CAPTUREBLT);
+            if copied.is_ok() && !bits.is_null() {
+                let mut image = std::slice::from_raw_parts(bits as *const u8, width * height * 4).to_vec();
+                opaque(&mut image);
+                out = Some(image);
+            }
+            SelectObject(memory, previous);
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        }
+        if !memory.is_invalid() {
+            let _ = DeleteDC(memory);
+        }
+        ReleaseDC(None, screen);
+        out
+    }
+}
+
+/// GDI leaves the alpha byte at zero; duplication's pictures are opaque.
+fn opaque(bgra: &mut [u8]) {
+    for pixel in bgra.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
     }
 }
 
@@ -708,6 +809,33 @@ mod tests {
     fn pixel(image: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
         let i = (y * width + x) * 4;
         [image[i], image[i + 1], image[i + 2], image[i + 3]]
+    }
+
+    #[test]
+    fn only_bgra_frames_are_read() {
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
+        assert!(is_bgra(DXGI_FORMAT_B8G8R8A8_UNORM));
+        assert!(is_bgra(DXGI_FORMAT_B8G8R8A8_UNORM_SRGB));
+        assert!(!is_bgra(DXGI_FORMAT_R16G16B16A16_FLOAT));
+    }
+
+    #[test]
+    fn snapshots_are_made_opaque() {
+        let mut image = vec![10, 20, 30, 0, 40, 50, 60, 0];
+        opaque(&mut image);
+        assert_eq!(image, vec![10, 20, 30, 255, 40, 50, 60, 255]);
+    }
+
+    #[test]
+    fn a_snapshot_covers_the_whole_area() {
+        // Where there is no desktop to read (a build machine) there is no
+        // snapshot; where there is, it must be the whole area, opaque.
+        let area = Rect { left: 0, top: 0, width: 6, height: 4 };
+        if let Some(image) = unsafe { snapshot(area) } {
+            assert_eq!(image.len(), 6 * 4 * 4);
+            assert!(image.chunks_exact(4).all(|p| p[3] == 255));
+        }
+        assert!(unsafe { snapshot(Rect { width: 0, ..area }) }.is_none());
     }
 
     #[test]

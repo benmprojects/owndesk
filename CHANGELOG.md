@@ -4,6 +4,17 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
+## Unreleased
+
+- **Fixed: a screen that always streamed black.** On a PC where a monitor
+  uses advanced colour (auto colour management, HDR or a 10-bit desktop),
+  that screen came through black, whether picked on its own or as part of
+  All screens, and stayed black when things moved on it. It now shows
+  straight away, still or not.
+- **Fixed: the PC's name running under the screen picker.** In a narrow
+  viewer window the name now shortens with "…", and the stream figures
+  make way first.
+
 ## 0.4.17 (17/12/2026)
 
 - **Fixed: a PC that could no longer be reached after privacy mode.** Turning
