@@ -2,7 +2,7 @@
 //! and receives input events on a data channel.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -151,6 +151,25 @@ struct Active {
     done: Done,
     device_id: String,
     source: String,
+    /// When the viewer last sent anything (`now_ms`), for an app window: the
+    /// one in use is the one an administrator prompt is shown through.
+    used: Option<Arc<AtomicU64>>,
+}
+
+/// Milliseconds since this program started.
+fn now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// True when `used` belongs to the app window its device used last.
+fn used_last(device_id: &str, used: &Arc<AtomicU64>) -> bool {
+    let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+    let mine = used.load(Ordering::Relaxed);
+    !active.iter().any(|a| {
+        a.device_id == device_id
+            && a.used.as_ref().is_some_and(|other| !Arc::ptr_eq(other, used) && other.load(Ordering::Relaxed) > mine)
+    })
 }
 
 /// Every session streaming now. One device at a time may connect, and it may
@@ -160,6 +179,35 @@ static ACTIVE: Mutex<Vec<Active>> = Mutex::new(Vec::new());
 
 /// Ends a session; carries the reason shown to the viewer.
 pub type Done = mpsc::Sender<&'static str>;
+
+/// A session that ended: device id, what it showed (`Source::key`), and why.
+pub type Ended = (String, String, &'static str);
+
+/// Every session's end, as it happens. The window helper passes these on to
+/// the LocalSystem helper, which writes the audit record for the app-window
+/// sessions it handed over.
+fn ended_sender() -> &'static tokio::sync::broadcast::Sender<Ended> {
+    static ENDED: OnceLock<tokio::sync::broadcast::Sender<Ended>> = OnceLock::new();
+    ENDED.get_or_init(|| tokio::sync::broadcast::channel(32).0)
+}
+
+/// Waits until the session of `device_id` showing window `hwnd` ends, and
+/// says why; at once if there is none.
+pub async fn window_session_ended(device_id: &str, hwnd: usize) -> &'static str {
+    let mut ends = ended_sender().subscribe();
+    let key = Source::Window(hwnd).key();
+    let open = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|a| a.device_id == device_id && a.source == key);
+    if !open {
+        return "The session had already ended.";
+    }
+    loop {
+        match ends.recv().await {
+            Ok((device, source, why)) if device == device_id && source == key => return why,
+            Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return "The session ended.",
+        }
+    }
+}
 
 /// The devices with a session streaming now.
 pub fn active_owners() -> Vec<String> {
@@ -268,6 +316,9 @@ struct Handler {
     sound: mpsc::Sender<bool>,
     /// The viewer picked another picture quality.
     quality: mpsc::Sender<Quality>,
+    /// The viewer went out of sight (its app in the background, its screen
+    /// off, its window minimised) or came back.
+    hidden: mpsc::Sender<bool>,
     /// Counts connection-state changes, so a pause that has since ended is
     /// not acted on.
     changes: Arc<std::sync::atomic::AtomicU64>,
@@ -280,7 +331,19 @@ struct Handler {
     desktop: bool,
     /// Privacy mode, for a device that controls a whole screen.
     privacy: Option<Arc<crate::privacy::Privacy>>,
+    /// When the viewer last sent anything (`now_ms`).
+    used: Arc<AtomicU64>,
 }
+
+/// How long a viewer may stay out of sight (its app in the background, its
+/// screen off) before the session ends, unless it is playing the sound. No
+/// picture is sent meanwhile; ending it also frees the connection, which on a
+/// phone keeps waking the radio. The viewer opens it again when it is back.
+const HIDDEN_ALLOWED: Duration = Duration::from_secs(120);
+
+/// Told to the viewer when a session ends for that reason, so it knows to open
+/// it again when it is back in sight.
+const ENDED_HIDDEN: &str = "Closed after two minutes in the background.";
 
 /// How long a paused connection may take to carry on before the session ends.
 /// Across the internet a pause of a few seconds is ordinary: a phone moving
@@ -353,13 +416,16 @@ impl PeerConnectionEventHandler for Handler {
         let done = self.done.clone();
         let sound = self.sound.clone();
         let quality = self.quality.clone();
+        let hidden = self.hidden.clone();
         let lock_on_end = Arc::clone(&self.lock_on_end);
         let desktop = self.desktop;
         let privacy = self.privacy.clone();
+        let used = Arc::clone(&self.used);
         runtime().spawn(Box::pin(async move {
             while let Some(event) = channel.poll().await {
                 match event {
                     DataChannelEvent::OnMessage(message) => {
+                        used.store(now_ms(), Ordering::Relaxed);
                         if std::env::var_os("OWNDESK_LOG_INPUT").is_some() {
                             // The kind of message only, never what it holds:
                             // these carry live keystrokes, passwords included.
@@ -391,6 +457,14 @@ impl PeerConnectionEventHandler for Handler {
                                 .and_then(|value| value["q"].as_str().and_then(Quality::from_name));
                             if let Some(wanted) = wanted {
                                 let _ = quality.try_send(wanted);
+                            }
+                            continue;
+                        }
+                        // Out of sight, or back: no picture is sent while
+                        // nobody can see it (part of viewing too).
+                        if message.data.starts_with(br#"{"t":"hidden""#) {
+                            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&message.data) {
+                                let _ = hidden.try_send(value["on"].as_bool().unwrap_or(false));
                             }
                             continue;
                         }
@@ -630,6 +704,7 @@ pub async fn create(
     let (done_tx, mut done_rx) = mpsc::channel::<&'static str>(4);
     let (sound_tx, mut sound_rx) = mpsc::channel::<bool>(4);
     let (quality_tx, mut quality_rx) = mpsc::channel::<Quality>(4);
+    let (hidden_tx, mut hidden_rx) = mpsc::channel::<bool>(4);
     let mut quality = quality;
     let channel: Arc<Mutex<Option<Arc<dyn DataChannel>>>> = Default::default();
 
@@ -653,6 +728,7 @@ pub async fn create(
     let input: InputSlot = Arc::new(Mutex::new(Some(worker)));
     let input_slot = Arc::clone(&input);
     let lock_on_end: Arc<std::sync::atomic::AtomicBool> = Default::default();
+    let used = Arc::new(AtomicU64::new(now_ms()));
     let handler = Arc::new(Handler {
         control: owner.control,
         input,
@@ -662,12 +738,14 @@ pub async fn create(
         channel: Arc::clone(&channel),
         sound: sound_tx,
         quality: quality_tx,
+        hidden: hidden_tx,
         changes: Default::default(),
         away: away.then(|| owner.name.clone()),
         started: Instant::now(),
         lock_on_end: Arc::clone(&lock_on_end),
         desktop: matches!(source, Source::Desktop(_)),
         privacy,
+        used: Arc::clone(&used),
     });
 
     let peer = PeerConnectionBuilder::new()
@@ -752,6 +830,7 @@ pub async fn create(
         done: done_tx.clone(),
         device_id: owner.device_id.clone(),
         source: source_key,
+        used: matches!(source, Source::Window(_)).then(|| Arc::clone(&used)),
     });
 
     tokio::spawn(async move {
@@ -827,7 +906,22 @@ pub async fn create(
 
             // For the viewer's link check: what this PC sends, every 5 s.
             let mut info_tick = tokio::time::interval(Duration::from_secs(5));
+
+            // An administrator prompt is on the secure desktop, out of an app
+            // window's reach. The app window used last is told which screen
+            // to show instead; a screen's viewer is told when one comes and
+            // goes, so it knows when to go back to the app. (Not a view-only
+            // device: it couldn't answer the prompt.)
+            let admin = owner.control.then(crate::adminprompt::watch);
+            let mut admin_tick = tokio::time::interval(Duration::from_millis(500));
+            let mut admin_told: Option<bool> = None;
             let (mut frames_sent, mut counted_since) = (0u32, Instant::now());
+
+            // While the viewer is out of sight the picture is stopped (no
+            // capture, no encoding, nothing sent), and `hidden_since` says
+            // since when. Back in sight, it starts again with a keyframe.
+            let mut hidden_since: Option<Instant> = None;
+            let mut hidden_check = tokio::time::interval(Duration::from_secs(5));
 
             loop {
                 tokio::select! {
@@ -855,6 +949,86 @@ pub async fn create(
                             }
                         }
                     }
+                    wanted = hidden_rx.recv() => {
+                        let Some(out_of_sight) = wanted else { continue };
+                        if out_of_sight {
+                            if hidden_since.is_none() {
+                                hidden_since = Some(Instant::now());
+                                if let Some(old) = pipeline.take() {
+                                    let _ = tokio::task::spawn_blocking(move || old.stop_and_wait(RESTART_WAIT)).await;
+                                }
+                                println!("viewer out of sight: picture stopped");
+                            }
+                            continue;
+                        }
+                        if hidden_since.take().is_none() || pipeline.is_some() {
+                            continue;
+                        }
+                        let (keyframe, shown) = (Arc::clone(&keyframe), Arc::clone(&shown));
+                        match tokio::task::spawn_blocking(move || start_video(source, quality, keyframe, shown)).await {
+                            Ok(Ok((started, receiver))) => {
+                                pipeline = Some(started);
+                                frames = receiver;
+                                println!("viewer back in sight: picture started again");
+                            }
+                            Ok(Err(e)) => {
+                                eprintln!("could not start the picture again: {e:#}");
+                                why = match source {
+                                    Source::Window(_) => "The window was closed on the PC.",
+                                    Source::Desktop(_) => "The picture couldn't be started again.",
+                                };
+                                break;
+                            }
+                            Err(e) => {
+                                eprintln!("could not start the picture again: {e}");
+                                why = "The picture couldn't be started again.";
+                                break;
+                            }
+                        }
+                    }
+                    _ = hidden_check.tick(), if hidden_since.is_some() => {
+                        // Sound may be wanted from a phone in a pocket.
+                        if sound.is_none() && hidden_since.is_some_and(|since| since.elapsed() >= HIDDEN_ALLOWED) {
+                            why = ENDED_HIDDEN;
+                            break;
+                        }
+                    }
+                    _ = admin_tick.tick(), if admin.is_some() => {
+                        // Out of sight: say nothing yet, and say it once the
+                        // viewer is back if the prompt is still up.
+                        if hidden_since.is_some() {
+                            continue;
+                        }
+                        let Some(up) = admin.as_ref().and_then(|admin| *admin.borrow()) else {
+                            continue; // not looked yet
+                        };
+                        if admin_told == Some(up) {
+                            continue;
+                        }
+                        let notice = match source {
+                            Source::Desktop(_) => serde_json::json!({ "t": "admin", "on": up }),
+                            Source::Window(_) if !up => {
+                                admin_told = Some(false);
+                                continue;
+                            }
+                            Source::Window(hwnd) => {
+                                if !used_last(&owner.device_id, &used) {
+                                    continue; // another of this device's windows says so
+                                }
+                                let screen = tokio::task::spawn_blocking(move || crate::adminprompt::screen_of(hwnd)).await.unwrap_or(1);
+                                serde_json::json!({ "t": "admin", "on": true, "screen": screen })
+                            }
+                        };
+                        let open = channel.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        if let Some(open) = open {
+                            if open.send_text(&notice.to_string()).await.is_ok() {
+                                admin_told = Some(up);
+                                if up {
+                                    println!("an administrator prompt is up: told \"{}\"", owner.name);
+                                }
+                            }
+                        }
+                    }
                     _ = info_tick.tick() => {
                         let seconds = counted_since.elapsed().as_secs_f64().max(0.5);
                         // `target_fps` is what this PC keeps up with, which
@@ -878,7 +1052,10 @@ pub async fn create(
                     wanted = quality_rx.recv() => {
                         let Some(wanted) = wanted else { continue };
                         let mut why_not = None;
-                        if wanted != quality {
+                        if wanted != quality && pipeline.is_none() {
+                            // Out of sight: used when the picture starts again.
+                            quality = wanted;
+                        } else if wanted != quality {
                             // The frame rate is set when an encoder (and a
                             // window capture) is made, so another quality
                             // takes a new capture and encoder. The connection
@@ -979,7 +1156,7 @@ pub async fn create(
                         };
                         let _ = audio_track.sample_writer(audio_ssrc, payload_type).write_sample(&sample).await;
                     }
-                    frame = frames.recv() => {
+                    frame = frames.recv(), if pipeline.is_some() => {
                         let Some(frame) = frame else { // window closed
                             why = "The window was closed on the PC.";
                             break;
@@ -1012,6 +1189,7 @@ pub async fn create(
             );
         }
         ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|a| !a.done.same_channel(&mine));
+        let _ = ended_sender().send((owner.device_id.clone(), source.key(), why));
         // Privacy mode ends with the session: the screens are shown and the
         // keyboard and mouse freed before anything else.
         if let Some(privacy) = &session_privacy {
@@ -1031,7 +1209,11 @@ pub async fn create(
         // Tell the viewer why, so it doesn't sit on a frozen picture.
         let open = channel.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(open) = open {
-            let notice = serde_json::json!({ "t": "end", "why": why }).to_string();
+            let mut notice = serde_json::json!({ "t": "end", "why": why });
+            if why == ENDED_HIDDEN {
+                notice["hidden"] = true.into(); // open it again once back in sight
+            }
+            let notice = notice.to_string();
             if open.send_text(&notice).await.is_ok() {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
@@ -1040,4 +1222,31 @@ pub async fn create(
     });
 
     Ok(local)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn waiting_for_a_session_that_is_not_open_answers_at_once() {
+        let why = tokio::time::timeout(Duration::from_secs(1), window_session_ended("no-such-device", 0x1234)).await;
+        assert_eq!(why.ok(), Some("The session had already ended."));
+    }
+
+    #[tokio::test]
+    async fn the_end_of_an_open_window_session_is_passed_on_with_its_reason() {
+        let (done, _rx) = mpsc::channel(1);
+        let key = Source::Window(0x5678).key();
+        ACTIVE.lock().unwrap().push(Active { done, device_id: "test-device".into(), source: key.clone(), used: None });
+        let waiting = tokio::spawn(async { window_session_ended("test-device", 0x5678).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Another device's end, and another window's, are not this one.
+        let _ = ended_sender().send(("other-device".into(), key.clone(), "no"));
+        let _ = ended_sender().send(("test-device".into(), Source::Window(0x9999).key(), "no"));
+        ACTIVE.lock().unwrap().retain(|a| a.device_id != "test-device");
+        let _ = ended_sender().send(("test-device".into(), key, ENDED_HIDDEN));
+        let why = tokio::time::timeout(Duration::from_secs(1), waiting).await.expect("answered").expect("ran");
+        assert_eq!(why, ENDED_HIDDEN);
+    }
 }

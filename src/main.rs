@@ -2,6 +2,7 @@
 //! mouse/keyboard input back. See README.md.
 
 mod admin;
+mod adminprompt;
 mod appctl;
 mod appwin;
 mod audio;
@@ -613,7 +614,24 @@ async fn proxy_window_session(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     };
     match local_request("POST", "/api/session", key, Some(&body)).await {
-        Ok((200, answer)) => ([(header::CONTENT_TYPE, "application/json")], answer).into_response(),
+        Ok((200, answer)) => {
+            // The window helper runs the session; wait for its end, to log it
+            // like a screen's.
+            let (key, name, device_id) = (key.clone(), device.name.clone(), device.id.clone());
+            tokio::spawn(async move {
+                let body = serde_json::json!({ "device": device_id, "id": id }).to_string();
+                let why = match local_request_within("POST", "/api/session-ended", &key, Some(body.as_bytes()), None).await {
+                    Ok((200, why)) => String::from_utf8_lossy(&why).into_owned(),
+                    Ok((404, _)) => return, // an older window helper: it can't say
+                    _ => "The window helper stopped.".to_string(),
+                };
+                audit::record(
+                    audit::Event::SessionEnded,
+                    &format!("\"{name}\" ({device_id}) app window {id:#x}: {}", why.trim_end_matches('.')),
+                );
+            });
+            ([(header::CONTENT_TYPE, "application/json")], answer).into_response()
+        }
         Ok((status, message)) => {
             (StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), message).into_response()
         }
@@ -889,6 +907,23 @@ async fn session_bar_internal(headers: HeaderMap, Json(request): Json<BarRequest
     }
 }
 
+#[derive(Deserialize)]
+struct EndedRequest {
+    device: String,
+    id: usize,
+}
+
+/// In the window helper: answers once the app-window session of `device`
+/// showing window `id` has ended, with the reason, for the LocalSystem
+/// helper's audit record.
+async fn session_ended_internal(headers: HeaderMap, Json(request): Json<EndedRequest>) -> Response {
+    if !authorised(&headers) {
+        return denied();
+    }
+    let device = store::clean_name(&request.device);
+    session::window_session_ended(&device, request.id).await.into_response()
+}
+
 /// In the window helper (the user's session): covers the screens for privacy
 /// mode for as long as the LocalSystem helper holds this request open. If the
 /// caller goes away, the handler is dropped and the cover with it.
@@ -1157,6 +1192,7 @@ async fn serve(args: Vec<String>) -> anyhow::Result<()> {
             .route("/api/session", post(start_session_internal))
             .route("/api/end", post(end_internal))
             .route("/api/session-bar", post(session_bar_internal))
+            .route("/api/session-ended", post(session_ended_internal))
             .route("/api/privacy-cover", post(privacy_cover_internal));
         let app = transfer_routes(app, transfer_internal);
         let app = fs_routes(app, fs_internal);

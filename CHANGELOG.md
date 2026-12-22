@@ -4,6 +4,30 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
+## Unreleased
+
+- **Much less battery and data on a phone.** A PC's picture kept streaming
+  after you left the OwnDesk app, turned the phone's screen off or minimised
+  a window, so the phone went on receiving and decoding video in the
+  background for as long as the connection lasted. Now the PC stops
+  capturing and sending the picture as soon as the viewer is out of sight,
+  and starts again when it's back. A session left out of sight for two
+  minutes is closed (unless its sound is on) and opens again by itself when
+  you come back. (Needs this version on both the PC and the viewer.)
+- **The end of an app-window session is logged**, with the reason, like a
+  screen's; before, only its start was.
+- **A PC's host updates itself more reliably.** If something (a virus
+  scanner, say) held the program for a moment just as the service switched to
+  a new version, it gave up until the next update; now it tries again, up to
+  five times, 30 seconds apart.
+- **Administrator prompts can be answered from an app window.** Windows
+  shows its administrator (UAC) prompt on a screen of its own, which an app
+  window's picture never showed and its clicks couldn't reach. Now the app
+  window you used last switches to that screen while the prompt is up, so
+  you can click Yes or type a password, and goes back to the app once the
+  prompt has gone (answered from the viewer or at the PC). View-only devices
+  aren't switched.
+
 ## 0.4.18 (20/12/2026)
 
 - **Fixed: a screen that always streamed black.** On a PC where a monitor

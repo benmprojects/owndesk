@@ -492,7 +492,7 @@ fn watch(shared: Arc<Shared>) {
 
 /// True when the ordinary desktop is the one on screen (not the sign-in,
 /// Ctrl+Alt+Del or administrator-prompt screen).
-fn on_the_desktop() -> bool {
+pub(crate) fn on_the_desktop() -> bool {
     unsafe {
         match OpenInputDesktop(Default::default(), false, DESKTOP_ACCESS_FLAGS(0x0001)) {
             Ok(desktop) => {

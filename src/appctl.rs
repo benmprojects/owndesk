@@ -268,14 +268,19 @@ pub enum Outcome {
     Removed,
 }
 
+/// How many times the service tries to switch to a new host version (30 s
+/// apart) before leaving it until the app's copy changes again.
+const SWAP_ATTEMPTS: u32 = 5;
+
 /// Run from the service loop: follows the app's copy of the host program.
 pub struct Upkeep {
     next: Instant,
     own: Option<[u8; 32]>,
     /// The payload as last looked at: size, time, and whether it had settled.
     seen: Option<(u64, Option<SystemTime>)>,
-    /// A payload that was swapped in already (so a failed restart isn't retried for ever).
-    tried: Option<[u8; 32]>,
+    /// A payload that was swapped in already, and how many times that was
+    /// tried (so a failed restart isn't retried for ever).
+    tried: Option<([u8; 32], u32)>,
     missing_since: Option<Instant>,
     /// The app is gone but the PC is company-locked, and that has been logged.
     kept_while_locked: bool,
@@ -351,16 +356,27 @@ impl Upkeep {
         if self.own.is_none() {
             self.own = std::fs::read(&me).ok().map(|bytes| store::sha256(&bytes));
         }
-        if self.own == Some(theirs) || self.tried == Some(theirs) {
+        if self.own == Some(theirs) {
             return Outcome::Nothing;
         }
-        self.tried = Some(theirs);
+        // A virus scanner looking at a freshly written program holds it for a
+        // moment, and moving it aside then fails: try again on the next
+        // round, a few times.
+        let attempts = match self.tried {
+            Some((tried, attempts)) if tried == theirs => attempts,
+            _ => 0,
+        };
+        if attempts >= SWAP_ATTEMPTS {
+            return Outcome::Nothing;
+        }
+        self.tried = Some((theirs, attempts + 1));
 
         log("the app has a different host version; switching to it");
         match swap_and_restart(&me, &dir, &payload) {
             Ok(()) => Outcome::Restarting,
             Err(e) => {
-                log(&format!("could not switch to the app's host version: {e:#}"));
+                let left = SWAP_ATTEMPTS - attempts - 1;
+                log(&format!("could not switch to the app's host version: {e:#} ({left} more tries)"));
                 Outcome::Nothing
             }
         }

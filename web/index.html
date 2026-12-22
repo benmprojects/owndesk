@@ -574,6 +574,9 @@ const stage = $('stage'), picker = $('picker'), view = $('view'), video = $('vid
 let pc = null, channel = null, statsTimer = null;
 // What the host offers (screens and/or windows), and which one is streaming.
 let entries = [], current = null;
+// While Windows shows an administrator prompt: the app window that was open,
+// to go back to once the prompt has gone.
+let detour = null;
 // Ids can repeat between screens and windows, so an entry is kind + id.
 const keyOf = w => `${w.kind || ''}:${w.id}`;
 const GROUPS = { screen: 'Screens', window: 'Apps' };
@@ -1090,7 +1093,7 @@ async function connect(w) {
     pc.addTransceiver('video', { direction: 'recvonly' });
     pc.addTransceiver('audio', { direction: 'recvonly' });
     channel = pc.createDataChannel('input', { ordered: true });
-    channel.onopen = () => { if (pc === me) { sendFit(); send({ t: 'state' }); if (soundOn) send({ t: 'sound', on: true }); if (lockEnd && w.kind === 'screen') send({ t: 'lockend', on: true }); if (privacyWanted() && w.kind === 'screen') send({ t: 'privacy', on: true }); } };
+    channel.onopen = () => { if (pc === me) { sendFit(); send({ t: 'state' }); if (soundOn) send({ t: 'sound', on: true }); if (lockEnd && w.kind === 'screen') send({ t: 'lockend', on: true }); if (privacyWanted() && w.kind === 'screen') send({ t: 'privacy', on: true }); if (document.hidden) send({ t: 'hidden', on: true }); } };
     // The host says when and why it ends the session.
     channel.onmessage = e => {
       if (pc !== me) return;
@@ -1103,6 +1106,7 @@ async function connect(w) {
         else if (m.t === 'phone') showPhone(m);
         else if (m.t === 'privacy') showPrivacy(m);
         else if (m.t === 'notice' && typeof m.s === 'string') showXfer(m.s, [], null, 8000);
+        else if (m.t === 'admin') adminPrompt(m, w);
         else if (m.t === 'title' && appEntry && typeof m.s === 'string')
           native.invoke('set_app_title', { hostId: nativeHost, title: m.s }).catch(() => {});
       } catch {}
@@ -1187,6 +1191,31 @@ async function connect(w) {
   }
 }
 
+// An administrator prompt (UAC). Windows puts it on a screen of its own that
+// an app window's picture doesn't show and its clicks can't reach, so the app
+// window the person used last is told, and shows the screen instead. The
+// screen's session says when the prompt has gone (answered here or at the
+// PC), and the app comes back.
+function adminPrompt(m, w) {
+  if (m.on && w.kind === 'window' && !detour) {
+    const screen = entries.find(e => e.kind === 'screen' && e.id === m.screen)
+      || { id: Number(m.screen) || 1, kind: 'screen', title: 'Screen' };
+    detour = { back: w };
+    teardown(true);
+    connect(screen).then(() => {
+      if (detour && current?.kind === 'screen') {
+        showXfer(`Windows is asking for administrator approval. Answer it here; ${w.title || 'the app'} comes back once it's done.`, [], null, 10000);
+      }
+    });
+  } else if (!m.on && detour && w.kind === 'screen') {
+    const back = detour.back;
+    detour = null;
+    teardown(true);
+    hideXfer();
+    connect(back);
+  }
+}
+
 // The toolbar dropdown: switch screen (or window) without going back to the list.
 const source = $('source');
 function fillSwitcher() {
@@ -1211,6 +1240,7 @@ function fillSwitcher() {
 source.onchange = () => {
   const w = entries.find(e => keyOf(e) === source.value);
   if (!w || (current && keyOf(w) === keyOf(current))) return;
+  detour = null; // the person chose where to go
   teardown(true);
   $('title').textContent = `Switching to ${w.title}…`;
   connect(w);
@@ -1243,8 +1273,11 @@ function teardown(switching = false) {
 }
 
 function leave(reason) {
+  // Ended while out of sight: open it again when back (see 'hidden').
+  reopen = document.hidden && current ? (detour?.back || current) : null;
   teardown();
   current = null;
+  detour = null;
   // Before the app-window note as well: the phone's buttons and PIN pad sit
   // above it, and with no connection they do nothing.
   hidePhone();
@@ -1685,6 +1718,20 @@ view.addEventListener('keyup', e => {
 function releaseAll() { for (const code of held) send({ t: 'ku', code }); held.clear(); }
 window.addEventListener('blur', releaseAll);
 document.addEventListener('visibilitychange', () => document.hidden && releaseAll());
+
+// Out of sight (the app in the background, the phone's screen off, the window
+// minimised): the host stops sending the picture, which otherwise keeps the
+// phone decoding video and its radio busy. A session that ends meanwhile (the
+// host closes one left out of sight for two minutes, or the network went) is
+// opened again once this page is back in sight.
+let reopen = null;
+document.addEventListener('visibilitychange', () => {
+  send({ t: 'hidden', on: document.hidden });
+  if (document.hidden || !reopen) return;
+  const w = reopen;
+  reopen = null;
+  if (!pc) { if (appEntry) note(null); connect(w); }
+});
 
 // ---- key combinations, and locking ------------------------------------------
 // Combinations this device keeps for itself (Alt+Tab, the Windows key) or
@@ -2370,6 +2417,7 @@ function showCapsule() {
 }
 function switchTo(w) {
   if (!w || (current && keyOf(w) === keyOf(current))) return;
+  detour = null; // the person chose where to go
   teardown(true);
   $('captitle').textContent = `Switching to ${w.title}…`;
   $('title').textContent = `Switching to ${w.title}…`;
