@@ -22,6 +22,7 @@ object PhoneState {
     return JSONObject()
       .put("accessibility", OwnDeskAccessibility.instance != null)
       .put("accessibilityEnabled", accessibilityOn(context))
+      .put("keepsAccessibility", KeepAccessibility.allowed(context))
       .put("mode", Streamer.mode())
       .put("locked", keyguard.isKeyguardLocked)
       .put("secure", keyguard.isDeviceSecure)

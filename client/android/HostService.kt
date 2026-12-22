@@ -145,6 +145,7 @@ class HostService : Service() {
     }
     running = true
     hearSearches(true)
+    KeepAccessibility.restore(this, "phone host started")
     if (intent?.action == PROJECTION) projectionReady = true
     // If Android ends the app, the host ends with it: don't restart the
     // service alone (it would claim the phone can be controlled when it can't).

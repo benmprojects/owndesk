@@ -350,6 +350,14 @@ async function refresh() {
         ? 'Turned on, but Android hasn\u2019t started it yet. Turn it off and on again.'
         : 'Off: paired devices can\u2019t see the screen yet. Turn on OwnDesk\u2019s Accessibility service.';
     $('a11ytext').className = on ? '' : 'warn';
+    // Android switches it off when it stops OwnDesk (battery care, some
+    // updates). Given a permission only a computer can grant, OwnDesk turns
+    // it back on by itself (KeepAccessibility.kt).
+    if (phone.keepsAccessibility === true) {
+      $('a11ytext').textContent += ' If Android switches it off, OwnDesk turns it back on.';
+    } else if (phone.keepsAccessibility === false) {
+      $('a11ytext').textContent += ' Android may switch it off when it stops OwnDesk. So OwnDesk can turn it back on by itself, run this once from a computer: adb shell pm grant io.github.benmprojects.owndesk android.permission.WRITE_SECURE_SETTINGS';
+    }
     const link = phone.bridge || {};
     if (status?.running && !link.connected) {
       $('a11ytext').textContent += ` Video link: not connected (${phone.linkError || link.why || 'unknown'}).`;

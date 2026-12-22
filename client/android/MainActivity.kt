@@ -27,6 +27,7 @@ class MainActivity : TauriActivity() {
     val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     paintBars(this, night)
     askForLocalNetwork()
+    KeepAccessibility.restore(this, "OwnDesk opened")
     // Started by the Accessibility service to bring the phone host back after
     // a restart: start up (the host comes back on in the Rust setup), then get
     // out of the way.

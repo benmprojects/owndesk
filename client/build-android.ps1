@@ -37,9 +37,10 @@ $internet = '<uses-permission android:name="android.permission.INTERNET" />'
 foreach ($permission in 'ACCESS_LOCAL_NETWORK', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_SPECIAL_USE',
                         'FOREGROUND_SERVICE_MEDIA_PROJECTION', 'FOREGROUND_SERVICE_MICROPHONE',
                         'RECORD_AUDIO', 'POST_NOTIFICATIONS', 'REQUEST_INSTALL_PACKAGES', 'UPDATE_PACKAGES_WITHOUT_USER_ACTION',
-                        'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', 'CHANGE_WIFI_MULTICAST_STATE') {
+                        'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS', 'CHANGE_WIFI_MULTICAST_STATE',
+                        'RECEIVE_BOOT_COMPLETED', 'WRITE_SECURE_SETTINGS') {
     $line = "<uses-permission android:name=`"android.permission.$permission`" />"
-    if (-not $xml.Contains($line)) { $xml = $xml.Replace($internet, "$internet`n    $line") }
+    if (-not $xml.Contains("android.permission.$permission`"")) { $xml = $xml.Replace($internet, "$internet`n    $line") }
 }
 if (-not $xml.Contains('.HostService')) {
     $service = @'
@@ -121,6 +122,26 @@ if (-not $xml.Contains('.InstallResult')) {
 '@
     $xml = $xml.Replace('</application>', "$result    </application>")
 }
+# Puts the Accessibility service back after an update or a restart, if
+# Android switched it off (KeepAccessibility.kt). WRITE_SECURE_SETTINGS is
+# only ever granted by hand over adb; without it this does nothing.
+if (-not $xml.Contains('.KeepAccessibilityReceiver')) {
+    $keep = @'
+        <receiver
+            android:name=".KeepAccessibilityReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+'@
+    $xml = $xml.Replace('</application>', "$keep    </application>")
+}
+if (-not $xml.Contains('xmlns:tools=')) {
+    $xml = $xml.Replace('<manifest xmlns:android="http://schemas.android.com/apk/res/android"', '<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"')
+}
+$xml = $xml.Replace('<uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />', '<uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />')
 [IO.File]::WriteAllText((Resolve-Path $manifest), $xml)
 
 # Default: an optimised arm64 build for phones (signed with the debug key; see

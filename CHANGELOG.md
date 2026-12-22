@@ -4,6 +4,17 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
+## Unreleased
+
+- **A phone's Accessibility service can stay on.** Android switches OwnDesk's
+  Accessibility service off whenever it stops the app (Samsung's battery care
+  does, and some updates), and then nobody could see or touch the phone until
+  it was turned on again in Settings. Granted one permission once from a
+  computer (`adb shell pm grant io.github.benmprojects.owndesk
+  android.permission.WRITE_SECURE_SETTINGS`), OwnDesk turns it back on by
+  itself while "This phone" is on: when the app opens, after an update and
+  after a restart. The This phone page says which applies.
+
 ## 0.4.19 (22/12/2026)
 
 - **Much less battery and data on a phone.** A PC's picture kept streaming
