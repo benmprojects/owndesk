@@ -4,7 +4,7 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
-## Unreleased
+## 0.4.19 (22/12/2026)
 
 - **Much less battery and data on a phone.** A PC's picture kept streaming
   after you left the OwnDesk app, turned the phone's screen off or minimised
