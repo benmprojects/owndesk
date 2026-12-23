@@ -4,7 +4,7 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
-## Unreleased
+## 0.4.20 (23/12/2026)
 
 - **A phone's Accessibility service can stay on.** Android switches OwnDesk's
   Accessibility service off whenever it stops the app (Samsung's battery care
