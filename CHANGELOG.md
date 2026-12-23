@@ -4,6 +4,24 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
+## 0.4.21 (23/12/2026)
+
+- **Access ends when the session does.** Disconnect on the PC's session bar
+  now signs the device out as well as ending its sessions, and the clipboard
+  and files work only while a session is open. A device without unattended
+  access is asked about again if it comes back more than two minutes after its
+  last session ended.
+- **Taking a permission away works at once.** A device that loses control or
+  unattended access while connected is disconnected within a few seconds, and
+  connects again with what it has left. Turning off a phone or Linux host
+  closes every connection to it.
+- **Sign-in is harder to disturb.** Other devices on the network can no longer
+  use up the PC's sign-in requests, and a slow sign-in doesn't count towards a
+  lockout.
+- **Safer updates on Linux.** The download is kept in a folder only you can
+  open. On every platform it is checked again just before it is installed.
+- **Tailscale is only ever run from Program Files** on a Windows host.
+
 ## 0.4.20 (23/12/2026)
 
 - **A phone's Accessibility service can stay on.** Android switches OwnDesk's
