@@ -188,13 +188,15 @@ pub async fn serve(listener: tokio::net::TcpListener, identity: &HostIdentity, a
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identity.key.clone())),
     )?;
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config(own, &NAMED)?));
+    // Held for as long as this serves. When it goes, so does every connection.
+    let (serving, on) = tokio::sync::watch::channel(());
 
     let through_server = {
-        let (acceptor, app) = (acceptor.clone(), app.clone());
+        let (acceptor, app, on) = (acceptor.clone(), app.clone(), on.clone());
         super::rendezvous::run(
             identity.fingerprint.clone(),
             Arc::new(move |tunnel, ip| {
-                tokio::spawn(connection(acceptor.clone(), app.clone(), tunnel, SocketAddr::new(ip, 0), Route::Rendezvous));
+                spawn_while(&on, connection(acceptor.clone(), app.clone(), tunnel, SocketAddr::new(ip, 0), Route::Rendezvous));
             }),
         )
     };
@@ -212,13 +214,28 @@ pub async fn serve(listener: tokio::net::TcpListener, identity: &HostIdentity, a
                 super::audit::record(super::audit::Event::Refused, &format!("connection from {} dropped: not a local or Tailscale address", peer.ip()));
                 continue;
             }
-            tokio::spawn(connection(acceptor.clone(), app.clone(), tcp, peer, Route::Direct));
+            spawn_while(&on, connection(acceptor.clone(), app.clone(), tcp, peer, Route::Direct));
         }
     };
     // Both run inside this future, so stopping it (the phone host being
     // turned off) also drops the connection to the rendezvous server.
     tokio::join!(through_server, direct);
+    drop(serving);
     Ok(())
+}
+
+/// Runs `work` until it is done or the sender of `on` has gone, whichever is
+/// first. A connection that outlived the server would still be answered after
+/// the host was turned off.
+fn spawn_while(on: &tokio::sync::watch::Receiver<()>, work: impl Future<Output = ()> + Send + 'static) {
+    let mut on = on.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = work => {}
+            // Nothing is ever sent, so this answers only when the sender goes.
+            _ = on.changed() => {}
+        }
+    });
 }
 
 /// One connection: the TLS handshake, then HTTP.
@@ -274,6 +291,22 @@ mod tests {
         let cert = rcgen::CertificateParams::new(vec![name.to_string()]).unwrap().self_signed(&key).unwrap().der().to_vec();
         let ready = certified_key(vec![CertificateDer::from(cert.clone())], PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()))).unwrap();
         (cert, ready)
+    }
+
+    #[tokio::test]
+    async fn connections_end_with_the_server() {
+        let (serving, on) = tokio::sync::watch::channel(());
+        let (open, mut closed) = tokio::sync::mpsc::channel::<()>(1);
+        spawn_while(&on, async move {
+            let _open = open;
+            std::future::pending::<()>().await;
+        });
+        // Still there while the server runs...
+        let wait = Duration::from_millis(100);
+        assert!(tokio::time::timeout(wait, closed.recv()).await.is_err());
+        // ...and dropped with it, whatever it was in the middle of.
+        drop(serving);
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), closed.recv()).await, Ok(None));
     }
 
     #[test]

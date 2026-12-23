@@ -102,7 +102,25 @@ pub struct Owner {
     pub name: String,
     /// False for a view-only device: its input is dropped.
     pub control: bool,
+    /// The device was let in without anyone being asked.
+    pub unattended: bool,
+    /// What the device signed in with: the session is refused if that stops
+    /// counting while it is being set up.
+    pub pass: super::auth::Pass,
 }
+
+/// Thrown by `create` when the device was signed out while its session was
+/// being set up (the host was turned off, or the device removed).
+#[derive(Debug)]
+pub struct SignedOut;
+
+impl std::fmt::Display for SignedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("sign in first")
+    }
+}
+
+impl std::error::Error for SignedOut {}
 
 /// Ends a session; carries the reason shown to the viewer.
 type Done = mpsc::Sender<&'static str>;
@@ -110,6 +128,10 @@ type Done = mpsc::Sender<&'static str>;
 struct Active {
     done: Done,
     device_id: String,
+    control: bool,
+    unattended: bool,
+    /// The viewer is connected.
+    connected: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The sessions streaming now: one device at a time, one session each.
@@ -123,12 +145,17 @@ pub fn any_active() -> bool {
     !active().is_empty()
 }
 
-/// Devices with a session open right now.
-pub fn active_owners() -> Vec<String> {
-    let mut owners: Vec<String> = active().iter().map(|a| a.device_id.clone()).collect();
-    owners.sort();
-    owners.dedup();
-    owners
+/// Every session streaming now, or on its way.
+pub fn open_sessions() -> Vec<super::auth::Open> {
+    active()
+        .iter()
+        .map(|a| super::auth::Open {
+            device_id: a.device_id.clone(),
+            control: a.control,
+            unattended: a.unattended,
+            connected: a.connected.load(std::sync::atomic::Ordering::SeqCst),
+        })
+        .collect()
 }
 
 fn end_where(which: impl Fn(&Active) -> bool, why: &'static str) {
@@ -397,8 +424,31 @@ pub async fn create(
 
     // One device at a time; the same device opening it again replaces its
     // earlier session.
-    end_where(|_| true, super::named!("Another device connected to this ", "."));
-    active().push(Active { done: done_tx.clone(), device_id: owner.device_id.clone() });
+    let connected: Arc<std::sync::atomic::AtomicBool> = Default::default();
+    if owner.pass.still_good() {
+        end_where(|_| true, super::named!("Another device connected to this ", "."));
+    }
+    // Looked at with the list held: whatever signs the device out does that
+    // first and ends its sessions second, so this one is either refused here or
+    // ended there.
+    let refused = {
+        let mut active = active();
+        let refused = !owner.pass.still_good();
+        if !refused {
+            active.push(Active {
+                done: done_tx.clone(),
+                device_id: owner.device_id.clone(),
+                control: owner.control,
+                unattended: owner.unattended,
+                connected: Arc::clone(&connected),
+            });
+        }
+        refused
+    };
+    if refused {
+        let _ = peer.close().await;
+        return Err(SignedOut.into());
+    }
 
     tokio::spawn(async move {
         let mine = done_tx.clone();
@@ -414,6 +464,7 @@ pub async fn create(
                     return Err(anyhow!("viewer did not connect within 30 seconds"));
                 }
             }
+            connected.store(true, std::sync::atomic::Ordering::SeqCst);
             audit::record(
                 Event::SessionStarted,
                 &format!("\"{}\" ({}) is {} this {}", owner.name, owner.device_id, if owner.control { "controlling" } else { "viewing" }, super::WHAT),

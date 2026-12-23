@@ -24,7 +24,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::audit::{self, Event};
-use super::{auth, bridge, session, store};
+use super::{auth, bridge, store};
 
 const CHUNK: usize = 4 << 20;
 const MAX_FILE: u64 = 16 << 30;
@@ -56,8 +56,8 @@ fn refuse(status: StatusCode, why: &str) -> Response {
 }
 
 /// The checks every transfer call makes.
-fn allowed(device: &store::Device, files: bool) -> Result<(), Response> {
-    if !session::active_owners().contains(&device.id) {
+async fn allowed(device: &store::Device, files: bool) -> Result<(), Response> {
+    if !super::session_open(&device.id).await {
         return Err(refuse(StatusCode::CONFLICT, super::named!("Open this ", "'s screen first.")));
     }
     if !device.perms.control {
@@ -79,7 +79,7 @@ pub struct Since {
 /// changes as far as a viewer can tell. Waits like the PC does, so a viewer's
 /// watcher polls slowly.
 pub async fn poll(auth::Authed(device): auth::Authed, Query(q): Query<Since>) -> Response {
-    if let Err(r) = allowed(&device, false) {
+    if let Err(r) = allowed(&device, false).await {
         return r;
     }
     let seq = SEQ.load(std::sync::atomic::Ordering::SeqCst);
@@ -95,7 +95,7 @@ pub struct Text {
 }
 
 pub async fn set_text(auth::Authed(device): auth::Authed, axum::Json(body): axum::Json<Text>) -> Response {
-    if let Err(r) = allowed(&device, false) {
+    if let Err(r) = allowed(&device, false).await {
         return r;
     }
     if body.text.chars().count() > 1_000_000 {
@@ -130,7 +130,7 @@ pub struct Start {
 }
 
 pub async fn start(auth::Authed(device): auth::Authed, axum::Json(body): axum::Json<Start>) -> Response {
-    if let Err(r) = allowed(&device, true) {
+    if let Err(r) = allowed(&device, true).await {
         return r;
     }
     if body.size > MAX_FILE {
@@ -157,7 +157,7 @@ pub async fn start(auth::Authed(device): auth::Authed, axum::Json(body): axum::J
 }
 
 pub async fn chunk(auth::Authed(device): auth::Authed, RawQuery(q): RawQuery, body: Bytes) -> Response {
-    if let Err(r) = allowed(&device, true) {
+    if let Err(r) = allowed(&device, true).await {
         return r;
     }
     let q: HashMap<String, String> = q
@@ -192,7 +192,7 @@ pub struct Ids {
 }
 
 pub async fn finish(auth::Authed(device): auth::Authed, axum::Json(body): axum::Json<Ids>) -> Response {
-    if let Err(r) = allowed(&device, true) {
+    if let Err(r) = allowed(&device, true).await {
         return r;
     }
     let mut ready = Vec::new();
@@ -243,7 +243,7 @@ pub async fn finish(auth::Authed(device): auth::Authed, axum::Json(body): axum::
 }
 
 pub async fn cancel(auth::Authed(device): auth::Authed, axum::Json(body): axum::Json<Ids>) -> Response {
-    if let Err(r) = allowed(&device, true) {
+    if let Err(r) = allowed(&device, true).await {
         return r;
     }
     let mut uploads = uploads();

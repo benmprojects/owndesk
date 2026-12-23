@@ -222,7 +222,7 @@ async fn transfer_api(
         return (StatusCode::FORBIDDEN, "this device may only view this PC").into_response();
     }
     // Only alongside a session, so nothing gets around the consent prompt.
-    if !session::active_owners().contains(&device.id) && !proxied_owners().contains(&device.id) {
+    if !session_open(&device.id).await {
         return (StatusCode::CONFLICT, "connect to the PC first").into_response();
     }
     let who = format!("\"{}\" ({})", device.name, device.id);
@@ -248,6 +248,11 @@ async fn transfer_api(
         let (status, _, reply) = transfer::handle(method.as_str(), &pq, body.to_vec()).await;
         (status, reply)
     };
+    // The answer may have been a while coming: a poll waits for the next thing
+    // copied, which is not for a device that has been disconnected meanwhile.
+    if method == axum::http::Method::GET && !session_open(&device.id).await {
+        return (StatusCode::CONFLICT, "connect to the PC first").into_response();
+    }
     if status == 200 {
         audit_transfer(&path, &who, &reply);
     }
@@ -292,7 +297,7 @@ async fn fs_api(auth::Authed(device): auth::Authed, method: axum::http::Method, 
         return (StatusCode::FORBIDDEN, "this device may only view this PC").into_response();
     }
     // Only alongside a session, so nothing gets around the consent prompt.
-    if !session::active_owners().contains(&device.id) && !proxied_owners().contains(&device.id) {
+    if !session_open(&device.id).await {
         return (StatusCode::CONFLICT, "connect to the PC first").into_response();
     }
     let who = format!("\"{}\" ({})", device.name, device.id);
@@ -565,24 +570,167 @@ async fn helper_windows() -> Option<Vec<serde_json::Value>> {
     Some(list)
 }
 
-/// The devices that have had app-window sessions handed to the window helper,
-/// so a revoked device's window sessions can be ended too.
-static PROXIED_OWNERS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-pub fn proxied_owners() -> Vec<String> {
-    PROXIED_OWNERS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+/// The devices with app-window sessions in the window helper, as it last said.
+#[derive(Default)]
+struct Proxied {
+    /// Goes up with every change made here, so an answer from before one is
+    /// not taken for news.
+    changes: u64,
+    open: Vec<auth::Open>,
 }
 
-/// Asks the window helper to end the window sessions of one device (revoked),
-/// or of every device except one (a different device connected).
-pub async fn end_proxied(device: Option<&str>, except: Option<&str>) {
-    if let Some(gone) = device {
-        PROXIED_OWNERS.lock().unwrap_or_else(|e| e.into_inner()).retain(|d| d != gone);
+static PROXIED: std::sync::Mutex<Proxied> = std::sync::Mutex::new(Proxied { changes: 0, open: Vec::new() });
+
+fn proxied() -> std::sync::MutexGuard<'static, Proxied> {
+    PROXIED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A device with sessions in the window helper, as that says it.
+#[derive(Deserialize, serde::Serialize)]
+struct HelperOwner {
+    device: String,
+    connected: bool,
+}
+
+impl Proxied {
+    /// The window helper has started a session for this device.
+    fn started(&mut self, device: &store::Device) {
+        self.changes += 1;
+        let Some(known) = self.open.iter_mut().find(|o| o.device_id == device.id) else {
+            self.open.push(auth::Open {
+                device_id: device.id.clone(),
+                control: device.perms.control,
+                unattended: device.perms.unattended,
+                connected: false,
+            });
+            return;
+        };
+        // One of its windows may have more than another: go by the most.
+        known.control |= device.perms.control;
+        known.unattended |= device.perms.unattended;
+    }
+
+    fn ended(&mut self, gone: impl Fn(&str) -> bool) {
+        self.changes += 1;
+        self.open.retain(|o| !gone(&o.device_id));
+    }
+
+    /// Takes the window helper's answer, asked for when `changes` was `then`.
+    fn heard(&mut self, then: u64, owners: &[HelperOwner]) {
+        if self.changes != then {
+            return;
+        }
+        self.open.retain_mut(|o| {
+            let Some(owner) = owners.iter().find(|owner| owner.device == o.device_id) else { return false };
+            o.connected = owner.connected;
+            true
+        });
+    }
+}
+
+pub fn proxied_sessions() -> Vec<auth::Open> {
+    proxied().open.clone()
+}
+
+/// Asks the window helper which devices still have sessions there. Nothing is
+/// asked if none had.
+pub async fn refresh_proxied() {
+    let then = {
+        let known = proxied();
+        if known.open.is_empty() {
+            return;
+        }
+        known.changes
+    };
+    let Some(key) = INTERNAL_KEY.get() else { return };
+    let owners = match local_request_within("GET", "/api/owners", key, None, Some(Duration::from_secs(3))).await {
+        Ok((200, body)) => serde_json::from_slice(&body).unwrap_or_default(),
+        // Gone, and its sessions with it.
+        Ok(_) => Vec::new(),
+        Err(e) if e.is::<std::io::Error>() => Vec::new(),
+        Err(_) => return, // busy: ask again later
+    };
+    proxied().heard(then, &owners);
+}
+
+/// Whether this device has a session streaming now, here or in the window
+/// helper.
+pub fn connected(device_id: &str) -> bool {
+    let streaming = |open: &[auth::Open]| open.iter().any(|o| o.device_id == device_id && o.connected);
+    streaming(&session::open_sessions()) || streaming(&proxied().open)
+}
+
+/// Whether this device has a session streaming, for what is only allowed
+/// alongside one. Waits a moment for a session on its way: a viewer can ask
+/// before this end has noticed that it is connected.
+async fn session_open(device_id: &str) -> bool {
+    for _ in 0..50 {
+        if connected(device_id) {
+            return true;
+        }
+        let in_helper = proxied().open.iter().any(|o| o.device_id == device_id);
+        if !in_helper && !session::open_sessions().iter().any(|o| o.device_id == device_id) {
+            return false;
+        }
+        if in_helper {
+            refresh_proxied().await;
+            if connected(device_id) {
+                return true;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// The person at the PC clicked Disconnect on this device's session bar: every
+/// session of the device ends, and it is signed out.
+pub fn person_disconnected(device_id: &str) {
+    // Signed out first, so it can't start another session meanwhile.
+    auth::turned_away(device_id);
+    session::end_device(device_id, session::DISCONNECTED);
+    if INTERNAL_KEY.get().is_some() {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let device = device_id.to_string();
+            runtime.spawn(async move { end_proxied(Some(&device), None, session::DISCONNECTED).await });
+        }
+    }
+}
+
+/// Asks the window helper to end the window sessions of one device, or of
+/// every device except one (a different device connected).
+pub async fn end_proxied(device: Option<&str>, except: Option<&str>, why: &str) {
+    match (device, except) {
+        (Some(gone), _) => proxied().ended(|d| d == gone),
+        (None, Some(keep)) => proxied().ended(|d| d != keep),
+        (None, None) => proxied().ended(|_| true),
     }
     if let Some(key) = INTERNAL_KEY.get() {
-        let body = serde_json::json!({ "device": device, "except": except }).to_string();
+        let body = serde_json::json!({ "device": device, "except": except, "why": why }).to_string();
         let _ = local_request("POST", "/api/end", key, Some(body.as_bytes())).await;
     }
+}
+
+/// The reason for ending a session, as the LocalSystem helper gave it: one of
+/// the few there are.
+fn known_reason(why: Option<&str>) -> &'static str {
+    [session::DISCONNECTED, auth::CHANGED].into_iter().find(|known| why == Some(*known)).unwrap_or(auth::REMOVED)
+}
+
+/// In the window helper: which devices have sessions here, for the
+/// LocalSystem helper.
+async fn owners_internal(headers: HeaderMap) -> Response {
+    if !authorised(&headers) {
+        return denied();
+    }
+    let mut owners: Vec<HelperOwner> = Vec::new();
+    for open in session::open_sessions() {
+        match owners.iter_mut().find(|o| o.device == open.device_id) {
+            Some(known) => known.connected |= open.connected,
+            None => owners.push(HelperOwner { device: open.device_id, connected: open.connected }),
+        }
+    }
+    Json(owners).into_response()
 }
 
 /// Hands a window session to the window helper and passes its answer back.
@@ -590,6 +738,7 @@ async fn proxy_window_session(
     id: usize,
     offer: RTCSessionDescription,
     device: &store::Device,
+    pass: auth::Pass,
     ice: Vec<rendezvous::IceServer>,
     quality: quality::Quality,
 ) -> Response {
@@ -597,11 +746,8 @@ async fn proxy_window_session(
         return (StatusCode::SERVICE_UNAVAILABLE, "app windows are not available on this host").into_response();
     };
     audit::record(audit::Event::SessionStarted, &format!("\"{}\" ({}) asked for app window {id:#x}", device.name, device.id));
-    {
-        let mut owners = PROXIED_OWNERS.lock().unwrap_or_else(|e| e.into_inner());
-        if !owners.contains(&device.id) {
-            owners.push(device.id.clone());
-        }
+    if !pass.still_good() {
+        return auth::unauthorised();
     }
     // One device at a time: this one's arrival ends any other's desktop sessions here.
     session::end_others(&device.id, "Another device connected to this PC.");
@@ -615,6 +761,13 @@ async fn proxy_window_session(
     };
     match local_request("POST", "/api/session", key, Some(&body)).await {
         Ok((200, answer)) => {
+            proxied().started(device);
+            // Signed out while the window helper was setting it up: whatever
+            // did that may have looked before there was a session to end.
+            if !pass.still_good() {
+                end_proxied(Some(&device.id), None, session::DISCONNECTED).await;
+                return auth::unauthorised();
+            }
             // The window helper runs the session; wait for its end, to log it
             // like a screen's.
             let (key, name, device_id) = (key.clone(), device.name.clone(), device.id.clone());
@@ -625,6 +778,12 @@ async fn proxy_window_session(
                     Ok((404, _)) => return, // an older window helper: it can't say
                     _ => "The window helper stopped.".to_string(),
                 };
+                // Disconnect was clicked on the window helper's session bar;
+                // what the device signed in with is kept here.
+                if why == session::DISCONNECTED {
+                    person_disconnected(&device_id);
+                }
+                refresh_proxied().await;
                 audit::record(
                     audit::Event::SessionEnded,
                     &format!("\"{name}\" ({device_id}) app window {id:#x}: {}", why.trim_end_matches('.')),
@@ -740,6 +899,7 @@ struct SessionRequest {
 /// Starts a session for a signed-in device.
 async fn start_session(
     auth::Authed(device): auth::Authed,
+    pass: auth::Pass,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     axum::Extension(route): axum::Extension<tls::Route>,
     Json(request): Json<SessionRequest>,
@@ -750,14 +910,21 @@ async fn start_session(
     let quality = quality::Quality::from_request(request.quality.as_deref());
     // Under the service, an app window is streamed by the window helper.
     if mode() == Mode::Desktop && request.kind.as_deref() == Some("window") {
-        return proxy_window_session(request.id, request.offer, &device, ice, quality).await;
+        return proxy_window_session(request.id, request.offer, &device, pass, ice, quality).await;
     }
     println!("session for \"{}\" from {}{}", device.name, peer.ip(), route.note());
     if mode() == Mode::Desktop {
         // One device at a time: end any other device's app windows too.
-        end_proxied(None, Some(&device.id)).await;
+        end_proxied(None, Some(&device.id), "Another device connected to this PC.").await;
     }
-    let owner = session::Owner { device_id: device.id, name: device.name, control: device.perms.control, audit: true };
+    let owner = session::Owner {
+        device_id: device.id,
+        name: device.name,
+        control: device.perms.control,
+        audit: true,
+        unattended: device.perms.unattended,
+        pass: Some(pass),
+    };
     begin(request.id, request.offer, owner, ice, quality).await
 }
 
@@ -793,7 +960,7 @@ async fn start_session_internal(headers: HeaderMap, Json(request): Json<Internal
     }
     let name = store::clean_name(request.name.as_deref().unwrap_or("A remote device"));
     let device_id = store::clean_name(request.device.as_deref().unwrap_or("internal"));
-    let owner = session::Owner { device_id, name, control: request.control, audit: false };
+    let owner = session::Owner { device_id, name, control: request.control, audit: false, unattended: false, pass: None };
     let quality = quality::Quality::from_request(request.quality.as_deref());
     begin(request.id, request.offer, owner, request.ice, quality).await
 }
@@ -825,6 +992,7 @@ async fn begin(
     match session::create(source, offer, owner, ice, quality).await {
         Ok(answer) => Json(answer).into_response(),
         Err(e) if e.is::<session::TooMany>() => (StatusCode::TOO_MANY_REQUESTS, e.to_string()).into_response(),
+        Err(e) if e.is::<session::SignedOut>() => auth::unauthorised(),
         Err(e) => {
             eprintln!("could not start session: {e:#}");
             (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response()
@@ -840,6 +1008,9 @@ struct EndRequest {
     /// End every device's sessions but this one's (it has just connected).
     #[serde(default)]
     except: Option<String>,
+    /// What to tell the viewers.
+    #[serde(default)]
+    why: Option<String>,
 }
 
 /// Ends window sessions in the window helper, as asked by the LocalSystem
@@ -850,7 +1021,7 @@ async fn end_internal(headers: HeaderMap, body: axum::body::Bytes) -> Response {
     }
     let request: EndRequest = serde_json::from_slice(&body).unwrap_or_default();
     match (request.device, request.except) {
-        (Some(device), _) => session::end_device(&device, "This device was removed on the PC."),
+        (Some(device), _) => session::end_device(&device, known_reason(request.why.as_deref())),
         (None, Some(keep)) => session::end_others(&keep, "Another device connected to this PC."),
         (None, None) => session::end_all("This device was removed on the PC."),
     }
@@ -1028,22 +1199,19 @@ fn lan_address() -> Option<String> {
 }
 
 /// This PC's Tailscale address (in 100.64.0.0/10), if Tailscale is running.
+/// The LocalSystem helper asks this once a minute, so only the Tailscale in
+/// Program Files is ever run (see `tailcert::tailscale`).
 /// Reaching the host over Tailscale is how it works beyond the local network:
 /// both devices join the same tailnet and the viewer uses this address. WebRTC
 /// already offers the Tailscale interface as a connection candidate, so no
 /// relay server is needed.
 fn tailscale_address() -> Option<String> {
-    for exe in ["tailscale", r"C:\Program Files\Tailscale\tailscale.exe"] {
-        if let Ok(output) = std::process::Command::new(exe).args(["ip", "-4"]).output() {
-            if output.status.success() {
-                let ip = String::from_utf8_lossy(&output.stdout).trim().lines().next()?.trim().to_string();
-                if !ip.is_empty() {
-                    return Some(ip);
-                }
-            }
-        }
+    let output = std::process::Command::new(tailcert::tailscale()?).args(["ip", "-4"]).output().ok()?;
+    if !output.status.success() {
+        return None;
     }
-    None
+    let ip = String::from_utf8_lossy(&output.stdout).trim().lines().next()?.trim().to_string();
+    (!ip.is_empty()).then_some(ip)
 }
 
 fn main() -> anyhow::Result<()> {
@@ -1191,6 +1359,7 @@ async fn serve(args: Vec<String>) -> anyhow::Result<()> {
             .route("/api/launch", post(launch_internal))
             .route("/api/session", post(start_session_internal))
             .route("/api/end", post(end_internal))
+            .route("/api/owners", get(owners_internal))
             .route("/api/session-bar", post(session_bar_internal))
             .route("/api/session-ended", post(session_ended_internal))
             .route("/api/privacy-cover", post(privacy_cover_internal));
@@ -1282,6 +1451,45 @@ mod tests {
             assert!(bytes.starts_with(b"\x89PNG"));
         }
         assert!(VIEWER_HTML.contains("href=\"/viewer.webmanifest\""));
+    }
+
+    #[test]
+    fn window_sessions_count_only_while_the_window_helper_has_them() {
+        let device = |control| store::Device {
+            id: "dev".into(),
+            name: "Phone".into(),
+            public_key: String::new(),
+            perms: store::Perms { control, ..Default::default() },
+            paired: 0,
+            last_seen: None,
+            last_ip: None,
+        };
+        let says = |connected| [HelperOwner { device: "dev".into(), connected }];
+        let mut known = Proxied::default();
+        known.started(&device(false));
+        assert!(!known.open[0].connected); // on its way
+        known.heard(known.changes, &says(true));
+        assert!(known.open[0].connected);
+        // A second window, opened when the device could do more.
+        known.started(&device(true));
+        assert_eq!((known.open.len(), known.open[0].control), (1, true));
+        // An answer from before the second window is out of date.
+        known.heard(known.changes - 1, &[]);
+        assert_eq!(known.open.len(), 1);
+        // Closed over there: nothing is left to share files alongside.
+        known.heard(known.changes, &[]);
+        assert!(known.open.is_empty());
+        known.started(&device(true));
+        known.ended(|id| id == "dev");
+        assert!(known.open.is_empty());
+    }
+
+    #[test]
+    fn the_reason_for_an_end_is_one_of_ours() {
+        assert_eq!(known_reason(Some(session::DISCONNECTED)), session::DISCONNECTED);
+        assert_eq!(known_reason(Some(auth::CHANGED)), auth::CHANGED);
+        assert_eq!(known_reason(Some("anything else")), auth::REMOVED);
+        assert_eq!(known_reason(None), auth::REMOVED);
     }
 
     #[test]

@@ -5,8 +5,9 @@
 //! signature of that file made when the release was built. The matching
 //! public key is compiled into the app (`update-key.txt`), so only a release
 //! signed with the project's key is ever offered or installed, whatever
-//! server answers. The download is checked against the signed SHA-256 before
-//! it is run.
+//! server answers. The download goes to a folder other users of the device
+//! can't write to, and is checked against the signed SHA-256 when it arrives
+//! and again just before it is installed.
 //!
 //! Windows runs the new installer (Windows asks for administrator approval).
 //! Android hands the new APK to the system installer, which asks first.
@@ -126,7 +127,13 @@ fn download(file: &File, to: &Path, mut progress: impl FnMut(u64, u64)) -> Resul
     let reply = ureq::get(&file.url).call().map_err(|e| anyhow!("could not download the update: {e}"))?;
     let mut reader = reply.into_reader().take(file.size + 1);
     let part = to.with_extension("part");
-    let mut out = std::fs::File::create(&part).with_context(|| format!("could not write {}", part.display()))?;
+    // Always a new file: never one (or a link) that was already there.
+    let _ = std::fs::remove_file(&part);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(target_os = "linux")]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut out = options.open(&part).with_context(|| format!("could not write {}", part.display()))?;
     let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buffer = vec![0u8; 64 << 10];
     let mut done = 0u64;
@@ -142,14 +149,43 @@ fn download(file: &File, to: &Path, mut progress: impl FnMut(u64, u64)) -> Resul
     }
     out.sync_all().ok();
     drop(out);
-    let digest: String = hash.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
-    if done != file.size || !digest.eq_ignore_ascii_case(file.sha256.trim()) {
+    if !file.is(done, hash) {
         let _ = std::fs::remove_file(&part);
         bail!("the download does not match the signed update, so it was thrown away");
     }
     let _ = std::fs::remove_file(to);
     std::fs::rename(&part, to).context("could not keep the downloaded update")?;
     Ok(())
+}
+
+impl File {
+    /// Whether what was read is this file.
+    fn is(&self, size: u64, hash: ring::digest::Context) -> bool {
+        let digest: String = hash.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        size == self.size && digest.eq_ignore_ascii_case(self.sha256.trim())
+    }
+
+    /// Checks a copy on disk against the signed update, just before it is used.
+    fn check(&self, path: &Path) -> Result<()> {
+        let mut reader = std::fs::File::open(path).with_context(|| format!("could not read {}", path.display()))?;
+        let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut buffer = vec![0u8; 64 << 10];
+        let mut size = 0u64;
+        loop {
+            let n = reader.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buffer[..n]);
+            size += n as u64;
+        }
+        if !self.is(size, hash) {
+            drop(reader);
+            let _ = std::fs::remove_file(path);
+            bail!("the downloaded update was changed before it could be installed, so it was thrown away");
+        }
+        Ok(())
+    }
 }
 
 fn err(e: anyhow::Error) -> String {
@@ -185,13 +221,36 @@ pub async fn update_check() -> Result<Value, String> {
     }))
 }
 
-fn updates_dir(app: &AppHandle) -> PathBuf {
+/// Where an update is downloaded to. On Windows and Android the usual place
+/// for passing files is this user's or this app's own; on Linux `/tmp` is
+/// everyone's, so the app's data folder is used.
+#[cfg(not(target_os = "linux"))]
+fn updates_dir(app: &AppHandle) -> Result<PathBuf> {
     use tauri::Manager;
     // Android's installer can only be handed a file from the app's cache.
     let base = if cfg!(target_os = "android") { app.path().app_cache_dir().ok() } else { None };
     let dir = base.unwrap_or_else(std::env::temp_dir).join("owndesk-update");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    std::fs::create_dir_all(&dir).with_context(|| format!("could not make {}", dir.display()))?;
+    Ok(dir)
+}
+
+#[cfg(target_os = "linux")]
+fn updates_dir(_app: &AppHandle) -> Result<PathBuf> {
+    private_dir(&crate::store::dir().join("updates"))
+}
+
+/// Makes a folder only this user can open.
+#[cfg(target_os = "linux")]
+fn private_dir(dir: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let problem = || format!("could not make a private folder for the update ({})", dir.display());
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).with_context(problem)?;
+    if !std::fs::symlink_metadata(dir).with_context(problem)?.is_dir() {
+        bail!(problem());
+    }
+    // It may have been there already. Only its owner can do this.
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).with_context(problem)?;
+    Ok(dir.to_path_buf())
 }
 
 /// Downloads the update, checks it, and starts installing it. On Windows the
@@ -199,9 +258,9 @@ fn updates_dir(app: &AppHandle) -> PathBuf {
 #[tauri::command]
 pub async fn update_install(app: AppHandle) -> Result<Value, String> {
     let key = public_key().ok_or("this build has no updater")?;
-    let dir = updates_dir(&app);
+    let dir = updates_dir(&app).map_err(err)?;
     let events = app.clone();
-    let (version, path) = tauri::async_runtime::spawn_blocking(move || -> Result<(String, PathBuf)> {
+    let (version, path, file) = tauri::async_runtime::spawn_blocking(move || -> Result<(String, PathBuf, File)> {
         // Ask again rather than trust what the page was told.
         let latest = manifest(RELEASES, &key)?;
         if !newer(&latest.version, env!("CARGO_PKG_VERSION")) {
@@ -227,17 +286,19 @@ pub async fn update_install(app: AppHandle) -> Result<Value, String> {
                 let _ = events.emit("update-progress", json!({ "done": done, "total": total }));
             }
         })?;
-        Ok((latest.version, path))
+        file.check(&path)?;
+        let file = file.clone();
+        Ok((latest.version, path, file))
     })
     .await
     .map_err(|e| e.to_string())?
     .map_err(err)?;
-    install(&app, &path).map_err(err)?;
+    install(&app, &path, &file).map_err(err)?;
     Ok(json!({ "version": version }))
 }
 
 #[cfg(windows)]
-fn install(app: &AppHandle, installer: &Path) -> Result<()> {
+fn install(app: &AppHandle, installer: &Path, _file: &File) -> Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     // Install, then open the app again. The installer asks for administrator
@@ -273,7 +334,7 @@ pub fn update_install_file(path: String) -> Result<String, String> {
 }
 
 #[cfg(target_os = "android")]
-fn install(_app: &AppHandle, installer: &Path) -> Result<()> {
+fn install(_app: &AppHandle, installer: &Path, _file: &File) -> Result<()> {
     match crate::keystore::install_apk(&installer.display().to_string())?.as_str() {
         "allow" => bail!("Allow OwnDesk to install updates in the settings page that just opened, then choose Update again."),
         _ => Ok(()),
@@ -285,7 +346,7 @@ fn install(_app: &AppHandle, installer: &Path) -> Result<()> {
 /// administrator's password in the desktop's own dialog; the app reopens when
 /// that has worked, and stays as it is if the password is not given.
 #[cfg(target_os = "linux")]
-fn install(app: &AppHandle, installer: &Path) -> Result<()> {
+fn install(app: &AppHandle, installer: &Path, file: &File) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let reopen = |app: &AppHandle, program: &Path| {
         let _ = std::process::Command::new(program).spawn();
@@ -298,7 +359,9 @@ fn install(app: &AppHandle, installer: &Path) -> Result<()> {
     if let Some(running) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
         // Beside the old file first, so the swap is one step on one disk.
         let fresh = running.with_extension("AppImage.new");
+        let _ = std::fs::remove_file(&fresh);
         std::fs::copy(installer, &fresh).with_context(|| format!("could not write beside {}", running.display()))?;
+        file.check(&fresh)?; // the copy, which is what will run
         std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o755))?;
         std::fs::rename(&fresh, &running).with_context(|| format!("could not replace {}", running.display()))?;
         let _ = std::fs::remove_file(installer);
@@ -309,6 +372,7 @@ fn install(app: &AppHandle, installer: &Path) -> Result<()> {
     if !has_pkexec {
         bail!("The update is saved as {0}. Install it with: sudo dpkg -i {0}", installer.display());
     }
+    file.check(installer)?;
     let (app, installer, again) = (app.clone(), installer.to_path_buf(), std::env::current_exe()?);
     std::thread::spawn(move || {
         let installed = std::process::Command::new("pkexec").arg("dpkg").arg("-i").arg(&installer).status();
@@ -321,7 +385,7 @@ fn install(app: &AppHandle, installer: &Path) -> Result<()> {
 }
 
 #[cfg(not(any(windows, target_os = "android", target_os = "linux")))]
-fn install(_app: &AppHandle, _installer: &Path) -> Result<()> {
+fn install(_app: &AppHandle, _installer: &Path, _file: &File) -> Result<()> {
     bail!("updates are not available on this platform")
 }
 
@@ -408,7 +472,41 @@ mod tests {
         download(&latest.files["windows-x64"], &to, |done, total| last = (done, total)).expect("the signed file");
         assert_eq!(std::fs::read(&to).unwrap(), installer);
         assert_eq!(last, (300_000, 300_000));
-        let _ = std::fs::remove_file(&to);
+
+        // Swapped after it was downloaded: noticed, and thrown away.
+        let file = &latest.files["windows-x64"];
+        file.check(&to).expect("the same file still");
+        std::fs::write(&to, vec![8u8; 300_000]).unwrap();
+        let refused = file.check(&to).unwrap_err().to_string();
+        assert!(refused.contains("was changed"), "{refused}");
+        assert!(!to.exists());
+    }
+
+    /// On Linux someone else could have made the folder, or a link, first.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_folder_for_updates_is_this_users_alone() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let base = std::env::temp_dir().join(format!("owndesk-private-test-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("open")).unwrap();
+        std::fs::set_permissions(base.join("open"), std::fs::Permissions::from_mode(0o777)).unwrap();
+        for name in ["new", "open"] {
+            let dir = private_dir(&base.join(name)).unwrap();
+            assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700, "{name}");
+        }
+        symlink(base.join("open"), base.join("link")).unwrap();
+        assert!(private_dir(&base.join("link")).is_err());
+
+        // A link waiting where the download goes is replaced, not followed.
+        let body = vec![5u8; 1000];
+        let url = format!("{}/app.deb", serve(vec![("app.deb", body.clone())]));
+        let file = File { url, sha256: sha256_hex(&body), size: 1000 };
+        std::fs::write(base.join("victim"), b"untouched").unwrap();
+        symlink(base.join("victim"), base.join("new/app.part")).unwrap();
+        download(&file, &base.join("new/app.deb"), |_, _| {}).unwrap();
+        assert_eq!(std::fs::read(base.join("victim")).unwrap(), b"untouched");
+        assert_eq!(std::fs::read(base.join("new/app.deb")).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

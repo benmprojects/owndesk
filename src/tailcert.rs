@@ -115,34 +115,36 @@ pub fn needs_new(stored: Option<&Info>, name: &str, now: u64) -> bool {
 
 // ── asking Tailscale ────────────────────────────────────────────────────────
 
-/// Where Tailscale's command-line program is: its usual place, or failing
-/// that wherever the search path finds it.
-fn tailscale() -> PathBuf {
-    let bases = [std::env::var("ProgramFiles").ok(), Some(r"C:\Program Files".to_string())];
-    for base in bases.into_iter().flatten() {
-        let exe = PathBuf::from(base).join("Tailscale").join("tailscale.exe");
-        if exe.is_file() {
-            return exe;
-        }
-    }
-    PathBuf::from("tailscale")
+/// Tailscale's command-line program, if it is installed: the one in Program
+/// Files, and no other. This runs it as LocalSystem, so it must be one only an
+/// administrator could have put there. The search path is no guide (some
+/// programs add folders to it that anyone may write to), and neither is an
+/// environment variable; Windows itself is asked where Program Files is.
+pub fn tailscale() -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KNOWN_FOLDER_FLAG, SHGetKnownFolderPath};
+    let folder = unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KNOWN_FOLDER_FLAG(0), None).ok()?;
+        let found = path.to_string().ok().map(PathBuf::from);
+        CoTaskMemFree(Some(path.0 as *const _));
+        found?
+    };
+    let exe = folder.join("Tailscale").join("tailscale.exe");
+    exe.is_file().then_some(exe)
 }
 
-/// Whether Tailscale is installed in its usual place (for the app's page).
+/// Whether Tailscale is installed (for the app's page).
 pub fn installed() -> bool {
-    tailscale().is_absolute()
+    tailscale().is_some()
 }
 
 /// Runs `tailscale <args>` and returns what it printed.
 fn run(args: &[&str]) -> Result<Vec<u8>> {
-    let output = std::process::Command::new(tailscale())
+    let output = std::process::Command::new(tailscale().ok_or_else(|| anyhow!("Tailscale is not installed on this PC"))?)
         .args(args)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => anyhow!("Tailscale is not installed on this PC"),
-            _ => anyhow!("could not run Tailscale: {e}"),
-        })?;
+        .map_err(|e| anyhow!("could not run Tailscale: {e}"))?;
     if !output.status.success() {
         let said = String::from_utf8_lossy(&output.stderr);
         let said = said.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no reason given");
@@ -377,6 +379,15 @@ mod tests {
     use super::*;
 
     const DAY: u64 = 86400;
+
+    #[test]
+    fn only_the_tailscale_in_program_files_is_run() {
+        // None where it isn't installed; never a bare name to search for.
+        if let Some(exe) = tailscale() {
+            assert!(exe.is_absolute());
+            assert!(exe.to_string_lossy().ends_with(r"\Program Files\Tailscale\tailscale.exe"), "{}", exe.display());
+        }
+    }
 
     #[test]
     fn renews_only_when_missing_renamed_or_within_30_days() {

@@ -130,6 +130,12 @@ pub struct Owner {
     /// False in the window helper: the LocalSystem helper writes the audit
     /// record for sessions it hands over.
     pub audit: bool,
+    /// The device was let in without anyone being asked.
+    pub unattended: bool,
+    /// What the device signed in with: the session is refused if that stops
+    /// counting while it is being set up. None in the window helper: the
+    /// LocalSystem helper checks.
+    pub pass: Option<crate::auth::Pass>,
 }
 
 impl Source {
@@ -154,6 +160,10 @@ struct Active {
     /// When the viewer last sent anything (`now_ms`), for an app window: the
     /// one in use is the one an administrator prompt is shown through.
     used: Option<Arc<AtomicU64>>,
+    control: bool,
+    unattended: bool,
+    /// The viewer is connected, and the session bar is up.
+    connected: Arc<AtomicBool>,
 }
 
 /// Milliseconds since this program started.
@@ -209,12 +219,22 @@ pub async fn window_session_ended(device_id: &str, hwnd: usize) -> &'static str 
     }
 }
 
-/// The devices with a session streaming now.
-pub fn active_owners() -> Vec<String> {
-    let mut owners: Vec<String> = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|a| a.device_id.clone()).collect();
-    owners.sort();
-    owners.dedup();
-    owners
+/// Told to the viewer when the person at the PC clicks Disconnect.
+pub const DISCONNECTED: &str = "The person at the PC ended the session.";
+
+/// Every session streaming now, or on its way.
+pub fn open_sessions() -> Vec<crate::auth::Open> {
+    ACTIVE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|a| crate::auth::Open {
+            device_id: a.device_id.clone(),
+            control: a.control,
+            unattended: a.unattended,
+            connected: a.connected.load(Ordering::SeqCst),
+        })
+        .collect()
 }
 
 /// Ends the sessions that `which` picks, telling each viewer `why`.
@@ -257,6 +277,19 @@ impl std::fmt::Display for TooMany {
 
 impl std::error::Error for TooMany {}
 
+/// Thrown by `create` when the device was signed out while its session was
+/// being set up (Disconnect, or it was removed).
+#[derive(Debug)]
+pub struct SignedOut;
+
+impl std::fmt::Display for SignedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("sign in first")
+    }
+}
+
+impl std::error::Error for SignedOut {}
+
 /// The session bars on show, one per device however many of its windows are
 /// open, with how many sessions are using each.
 static BARS: Mutex<Vec<(String, usize, Option<Box<dyn Send>>)>> = Mutex::new(Vec::new());
@@ -274,7 +307,7 @@ fn hold_bar(owner: &Owner) -> BarHold {
         let device = owner.device_id.clone();
         let bar = crate::show_session_bar(
             owner,
-            Box::new(move || end_device(&device, "The person at the PC ended the session.")),
+            Box::new(move || crate::person_disconnected(&device)),
         );
         bars.push((owner.device_id.clone(), 1, bar));
     }
@@ -818,6 +851,12 @@ pub async fn create(
     }
     let asked = Instant::now();
 
+    let connected: Arc<AtomicBool> = Default::default();
+    let signed_out = || owner.pass.as_ref().is_some_and(|pass| !pass.still_good());
+    if signed_out() {
+        let _ = peer.close().await;
+        return Err(SignedOut.into());
+    }
     // Another device's sessions end; so does this device's earlier session of
     // the same window or screen (it was opened again).
     let source_key = source.key();
@@ -826,12 +865,29 @@ pub async fn create(
         |a| a.device_id == owner.device_id && a.source == source_key,
         "This was opened again in another window.",
     );
-    ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).push(Active {
-        done: done_tx.clone(),
-        device_id: owner.device_id.clone(),
-        source: source_key,
-        used: matches!(source, Source::Window(_)).then(|| Arc::clone(&used)),
-    });
+    // Looked at with the list held: whatever signs the device out does that
+    // first and ends its sessions second, so this one is either refused here or
+    // ended there.
+    let refused = {
+        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        let refused = signed_out();
+        if !refused {
+            active.push(Active {
+                done: done_tx.clone(),
+                device_id: owner.device_id.clone(),
+                source: source_key,
+                used: matches!(source, Source::Window(_)).then(|| Arc::clone(&used)),
+                control: owner.control,
+                unattended: owner.unattended,
+                connected: Arc::clone(&connected),
+            });
+        }
+        refused
+    };
+    if refused {
+        let _ = peer.close().await;
+        return Err(SignedOut.into());
+    }
 
     tokio::spawn(async move {
         let mine = done_tx.clone();
@@ -863,6 +919,7 @@ pub async fn create(
                 crate::audit::record(crate::audit::Event::SessionStarted, &format!("\"{}\" ({}) is {} {}", owner.name, owner.device_id, if owner.control { "controlling" } else { "viewing" }, source.describe()));
             }
             let _bar = hold_bar(&owner);
+            connected.store(true, Ordering::SeqCst);
 
             let payload_type = sender
                 .get_parameters()
@@ -1238,7 +1295,15 @@ mod tests {
     async fn the_end_of_an_open_window_session_is_passed_on_with_its_reason() {
         let (done, _rx) = mpsc::channel(1);
         let key = Source::Window(0x5678).key();
-        ACTIVE.lock().unwrap().push(Active { done, device_id: "test-device".into(), source: key.clone(), used: None });
+        ACTIVE.lock().unwrap().push(Active {
+            done,
+            device_id: "test-device".into(),
+            source: key.clone(),
+            used: None,
+            control: true,
+            unattended: false,
+            connected: Default::default(),
+        });
         let waiting = tokio::spawn(async { window_session_ended("test-device", 0x5678).await });
         tokio::time::sleep(Duration::from_millis(50)).await;
         // Another device's end, and another window's, are not this one.

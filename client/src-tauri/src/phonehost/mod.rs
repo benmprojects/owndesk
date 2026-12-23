@@ -71,11 +71,34 @@ pub mod transfer;
 pub use server::start_if_enabled;
 
 /// The PC host streams app windows through a helper process; a phone has none.
-pub fn proxied_owners() -> Vec<String> {
+pub fn proxied_sessions() -> Vec<auth::Open> {
     Vec::new()
 }
 
-pub async fn end_proxied(_device: Option<&str>, _except: Option<&str>) {}
+pub async fn refresh_proxied() {}
+
+pub async fn end_proxied(_device: Option<&str>, _except: Option<&str>, _why: &str) {}
+
+/// Whether this device has a session streaming now.
+pub fn connected(device_id: &str) -> bool {
+    session::open_sessions().iter().any(|o| o.device_id == device_id && o.connected)
+}
+
+/// Whether this device has a session streaming, for what is only allowed
+/// alongside one. Waits a moment for a session on its way: a viewer can ask
+/// before this end has noticed that it is connected.
+pub async fn session_open(device_id: &str) -> bool {
+    for _ in 0..50 {
+        if connected(device_id) {
+            return true;
+        }
+        if !session::open_sessions().iter().any(|o| o.device_id == device_id) {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    false
+}
 
 /// A phone can't be woken over the network, so it never says how. (A Linux
 /// computer could be, but its host doesn't say either, yet.)

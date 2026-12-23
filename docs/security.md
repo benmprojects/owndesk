@@ -11,9 +11,17 @@ How OwnDesk protects your devices, and what it can't protect against. To report 
   certificate fingerprint, and the app trusts only that certificate.
 - **Each device has its own permissions:** view only or control, clipboard,
   files, and unattended access. Without unattended access, the person at the
-  PC is asked to allow each connection (refused after 30 seconds).
+  PC is asked to allow each connection (refused after 30 seconds). What they
+  allow is that connection: a device that comes back more than two minutes
+  after its last session ended is asked about again.
 - **While connected,** a bar on the PC shows who is connected, with a
-  Disconnect button.
+  Disconnect button. Disconnect ends every session of that device and signs it
+  out. (A device with unattended access can sign in again: take that away, or
+  remove the device, to keep it out.)
+- **Access ends with the session.** The clipboard and files work only while a
+  session is open. Taking away control or unattended access, or removing a
+  device, ends its sessions within a few seconds; turning a phone or Linux
+  host off closes every connection to it.
 - **Everything is logged** to the Windows Application event log (source
   `owndesk`): pairing, sign-in, sessions, permission changes, and every file
   sent or fetched.
@@ -66,7 +74,9 @@ How OwnDesk protects your devices, and what it can't protect against. To report 
   devices without unattended access, a notification for as long as it can be
   controlled, and a log of every pairing, sign-in and session in the app.
 - **Updates** are accepted only if they are signed with the project's key,
-  which is compiled into the app.
+  which is compiled into the app. The download is checked when it arrives and
+  again just before it is installed, and on Linux it is kept in a folder only
+  you can open.
 
 See [REMOTE-UNLOCK.md](../REMOTE-UNLOCK.md) for how the service reaches the lock
 screen.

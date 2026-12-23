@@ -135,15 +135,23 @@ struct SessionRequest {
 /// Starts a session: the viewer's WebRTC offer in, the answer out.
 async fn session(
     auth::Authed(device): auth::Authed,
+    pass: auth::Pass,
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
     axum::Extension(route): axum::Extension<tls::Route>,
     axum::Json(request): axum::Json<SessionRequest>,
 ) -> Response {
-    let owner = super::session::Owner { device_id: device.id, name: device.name, control: device.perms.control };
+    let owner = super::session::Owner {
+        device_id: device.id,
+        name: device.name,
+        control: device.perms.control,
+        unattended: device.perms.unattended,
+        pass,
+    };
     // A viewer that came through the rendezvous server is on another network.
     let ice = if route == tls::Route::Rendezvous { Some(super::rendezvous::ice_servers().await) } else { None };
     match super::session::create(request.offer, owner, peer.ip(), ice).await {
         Ok(answer) => axum::Json(answer).into_response(),
+        Err(e) if e.is::<super::session::SignedOut>() => auth::unauthorised(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")).into_response(),
     }
 }
@@ -195,8 +203,10 @@ fn start() -> Result<(), String> {
 /// stopped the Android service.
 fn stop(from_service: bool) {
     if let Some(handle) = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        handle.abort();
+        handle.abort(); // and with it every connection (`tls::serve`)
     }
+    // Signed out first, so a session being set up is refused, not missed.
+    auth::forget_everyone();
     super::session::end_all();
     let _ = std::fs::remove_file(host_dir().join("enabled"));
     if crate::store::dir().exists() {
@@ -561,6 +571,7 @@ pub async fn phone_host_revoke(id: String) -> Result<Value, String> {
         Ok(device)
     })
     .map_err(err)?;
+    auth::forget(&device.id);
     super::session::end_device(&device.id, super::named!("This device was removed on the ", "."));
     audit::record(Event::Revoked, &format!("removed \"{}\" ({})", device.name, device.id));
     #[cfg(target_os = "android")]
@@ -585,6 +596,11 @@ pub async fn phone_host_set(id: String, perms: store::Perms) -> Result<Value, St
     })
     .map_err(err)?;
     audit::record(Event::Changed, &format!("\"{name}\" ({device_id}): {} -> {}", before.describe(), perms.describe()));
+    // It lost something it may be using: it connects again with what it has.
+    if (before.control && !perms.control) || (before.unattended && !perms.unattended) {
+        auth::forget(&device_id);
+        super::session::end_device(&device_id, auth::CHANGED);
+    }
     Ok(devices_json())
 }
 
