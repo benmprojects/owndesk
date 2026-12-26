@@ -4,7 +4,7 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
-## Unreleased
+## 0.4.22 (26/12/2026)
 
 - **A lost connection comes back by itself.** When the network drops or the
   PC restarts, the viewer keeps trying for 15 minutes and opens the same
