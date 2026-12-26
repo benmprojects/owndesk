@@ -200,6 +200,12 @@ fn transfer_needs(method: &axum::http::Method, path: &str) -> Option<(bool, bool
     }
 }
 
+/// Whether a request asks for the text the PC marked private.
+fn asks_for_private(method: &axum::http::Method, pq: &str) -> bool {
+    method == axum::http::Method::GET
+        && pq.split_once('?').is_some_and(|(path, q)| path == "/api/clipboard" && q.split('&').any(|pair| pair.starts_with("private=")))
+}
+
 /// Clipboard sync and file transfer, for a device with a session open.
 async fn transfer_api(
     auth::Authed(device): auth::Authed,
@@ -219,6 +225,12 @@ async fn transfer_api(
         return (StatusCode::FORBIDDEN, "this device is not allowed to use the clipboard").into_response();
     }
     if changes && !device.perms.control {
+        return (StatusCode::FORBIDDEN, "this device may only view this PC").into_response();
+    }
+    // A password copied on the PC is only for a device that could also have
+    // pasted it there and looked.
+    let private = asks_for_private(&method, &pq);
+    if private && !device.perms.control {
         return (StatusCode::FORBIDDEN, "this device may only view this PC").into_response();
     }
     // Only alongside a session, so nothing gets around the consent prompt.
@@ -254,6 +266,9 @@ async fn transfer_api(
         return (StatusCode::CONFLICT, "connect to the PC first").into_response();
     }
     if status == 200 {
+        if private {
+            audit::record(audit::Event::FileSent, &format!("{who} fetched text marked private (a password, say) from this PC's clipboard"));
+        }
         audit_transfer(&path, &who, &reply);
     }
     let kind = if path == "/api/clipboard/image" || path == "/api/clipboard/file" { "application/octet-stream" } else { "application/json" };

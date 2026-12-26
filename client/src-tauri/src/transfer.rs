@@ -75,21 +75,47 @@ struct Watch {
 
 static WATCHES: Mutex<Option<HashMap<String, Watch>>> = Mutex::new(None);
 
+/// A copy made here that its program marked private (a password manager, say),
+/// by host: it is not sent when it is copied, only when the person pastes it
+/// into that host's window (`clip_paste`). The value is the local clipboard's
+/// sequence number then (Windows; elsewhere 0).
+static HELD: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
+
+fn held(host_id: &str) -> Option<u32> {
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(host_id).copied()
+}
+
+/// Holds back a private copy for this host, and tells its windows.
+#[cfg(any(windows, target_os = "linux"))]
+fn hold(app: &AppHandle, host_id: &str, seq: u32) {
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(host_id.to_string(), seq);
+    let _ = app.emit("clip", json!({ "hostId": host_id, "kind": "held" }));
+}
+
+/// Something newer was copied, here or on the PC: that is what a paste means now.
+fn let_go(app: &AppHandle, host_id: &str) {
+    if HELD.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|h| h.remove(host_id)).is_some() {
+        let _ = app.emit("clip", json!({ "hostId": host_id, "kind": "unheld" }));
+    }
+}
+
 /// Starts syncing the clipboard with a host (each viewer window calls this;
-/// one watcher runs per host).
+/// one watcher runs per host). True if a private copy is being held back.
 #[tauri::command]
-pub fn clip_watch(app: AppHandle, host_id: String) {
+pub fn clip_watch(app: AppHandle, host_id: String) -> bool {
+    let holding = held(&host_id).is_some();
     let mut guard = WATCHES.lock().unwrap_or_else(|e| e.into_inner());
     let watches = guard.get_or_insert_with(HashMap::new);
     if let Some(watch) = watches.get_mut(&host_id) {
         if !watch.stop.load(Ordering::SeqCst) {
             watch.users += 1;
-            return;
+            return holding;
         }
     }
     let stop = Arc::new(AtomicBool::new(false));
     watches.insert(host_id.clone(), Watch { users: 1, stop: Arc::clone(&stop) });
     tauri::async_runtime::spawn(watch(app, host_id, stop));
+    holding
 }
 
 /// A viewer window stopped (the last one stops the watcher).
@@ -138,6 +164,7 @@ async fn watch(app: AppHandle, host_id: String, stop: Arc<AtomicBool>) {
     stop.store(true, Ordering::SeqCst);
     #[cfg(any(windows, target_os = "linux"))]
     let _ = local.await;
+    let_go(&app, &host_id);
 }
 
 /// What last crossed between the PC and here (a hash), either way. Something
@@ -166,7 +193,11 @@ fn crossing(bytes: &[u8]) -> bool {
 /// Puts what was copied on the PC on this device's clipboard.
 async fn apply(app: &AppHandle, host_id: &str, change: &Value) {
     let seq = change["seq"].as_u64().unwrap_or(0);
-    match change["kind"].as_str().unwrap_or("") {
+    let kind = change["kind"].as_str().unwrap_or("");
+    if matches!(kind, "text" | "image" | "files" | "private") {
+        let_go(app, host_id); // what was copied last is on the PC
+    }
+    match kind {
         "text" => {
             let text = change["text"].as_str().unwrap_or("").to_string();
             if crossing(text.as_bytes()) && set_local_text(app, &text).is_ok() {
@@ -206,6 +237,10 @@ async fn apply(app: &AppHandle, host_id: &str, change: &Value) {
                 json!({ "hostId": host_id, "seq": seq, "files": change["files"], "folders": change["folders"] }),
             );
         }
+        // Marked private there, and left there unless the person asks.
+        "private" => {
+            let _ = app.emit("clip", json!({ "hostId": host_id, "kind": "private", "seq": seq, "fetch": change["fetch"] }));
+        }
         _ => {}
     }
 }
@@ -239,6 +274,81 @@ fn set_local_text(_app: &AppHandle, text: &str) -> Result<(), String> {
     }
 }
 
+/// Like `set_local_text`, marked private here too where that can be done.
+fn set_local_private(_app: &AppHandle, text: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let result = crate::clipwin::write_private(text).map_err(|e| e.to_string());
+        local_own();
+        result
+    }
+    #[cfg(target_os = "android")]
+    {
+        crate::keystore::copy_private(text).map_err(|e| format!("{e:#}"))
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
+    set_local_text(_app, text)
+}
+
+/// How KeePassXC and other password managers on Linux mark what they copy
+/// (KDE's convention, used beyond KDE).
+#[cfg(target_os = "linux")]
+const MARK: &str = "x-kde-passwordManagerHint";
+
+/// Linux: whether what is on the clipboard is marked private. When that can't
+/// be told it counts as private, so a password isn't sent by mistake.
+#[cfg(target_os = "linux")]
+async fn marked_private() -> bool {
+    tokio::task::spawn_blocking(|| look_for_mark().unwrap_or(true)).await.unwrap_or(true)
+}
+
+/// Looks where the text itself is read (the clipboard plugin's order): Wayland's
+/// data control where the desktop has it, else X11, which a Wayland desktop
+/// without it passes its clipboard on to, marks included.
+#[cfg(target_os = "linux")]
+fn look_for_mark() -> anyhow::Result<bool> {
+    use wl_clipboard_rs::paste::{ClipboardType, Error, Seat, get_mime_types};
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        match get_mime_types(ClipboardType::Regular, Seat::Unspecified) {
+            Ok(kinds) => return Ok(kinds.contains(MARK)),
+            Err(Error::ClipboardEmpty | Error::NoMimeType) => return Ok(false),
+            Err(_) => {} // not on this desktop
+        }
+    }
+    x11_mark()
+}
+
+#[cfg(target_os = "linux")]
+fn x11_mark() -> anyhow::Result<bool> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, CreateWindowAux, WindowClass};
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots.get(screen).ok_or_else(|| anyhow::anyhow!("the X11 screen was not found"))?.root;
+    let atom = |name: &str| -> anyhow::Result<u32> { Ok(conn.intern_atom(false, name.as_bytes())?.reply()?.atom) };
+    let (clipboard, targets, mark, answer) = (atom("CLIPBOARD")?, atom("TARGETS")?, atom(MARK)?, atom("OWNDESK_TARGETS")?);
+    let window = conn.generate_id()?;
+    conn.create_window(0, window, root, -10, -10, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new())?;
+    conn.convert_selection(window, clipboard, targets, answer, x11rb::CURRENT_TIME)?;
+    conn.flush()?;
+    let start = std::time::Instant::now();
+    // The window goes with the connection.
+    while start.elapsed() < Duration::from_secs(2) {
+        let Some(event) = conn.poll_for_event()? else {
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        };
+        if let Event::SelectionNotify(notify) = event {
+            if notify.property == x11rb::NONE {
+                return Ok(false); // nothing there, or a program that lists no kinds
+            }
+            let kinds = conn.get_property(true, window, answer, AtomEnum::ANY, 0, 1024)?.reply()?;
+            return Ok(kinds.value32().is_some_and(|mut kinds| kinds.any(|kind| kind == mark)));
+        }
+    }
+    anyhow::bail!("the program that copied it did not answer")
+}
+
 /// Linux: sends text copied here to the PC, as it is copied. (Text only:
 /// pictures and files are not read from a Linux clipboard yet.) The desktop
 /// gives no notice of a copy, so the clipboard is looked at twice a second.
@@ -254,7 +364,19 @@ async fn send_local_copies(app: AppHandle, host_id: String, stop: Arc<AtomicBool
         if now == last {
             continue;
         }
+        // Looked at again after asking, so the answer is about this copy.
+        if !now.is_empty() && marked_private().await {
+            if read(&app) == now {
+                last = now;
+                hold(&app, &host_id, 0);
+            }
+            continue;
+        }
+        if read(&app) != now {
+            continue;
+        }
         last = now.clone();
+        let_go(&app, &host_id);
         // Nothing, too much, or the PC's own copy that `apply` put here.
         if now.is_empty() || now.chars().count() > MAX_TEXT || !crossing(now.as_bytes()) {
             continue;
@@ -285,6 +407,7 @@ async fn send_local_copies(app: AppHandle, host_id: String, stop: Arc<AtomicBool
         }
         last = now;
         if now == LOCAL_OWN.load(Ordering::SeqCst) {
+            let_go(&app, &host_id);
             continue; // the PC's own copy, put here by `apply`
         }
         // Let the program copying finish before reading.
@@ -293,6 +416,15 @@ async fn send_local_copies(app: AppHandle, host_id: String, stop: Arc<AtomicBool
         if settled == LOCAL_OWN.load(Ordering::SeqCst) {
             continue;
         }
+        if let Content::Private { text } = content {
+            if text {
+                hold(&app, &host_id, settled);
+            } else {
+                let_go(&app, &host_id); // a private picture: it just stays here
+            }
+            continue;
+        }
+        let_go(&app, &host_id);
         let sent = match content {
             Content::Text(text) if text.chars().count() <= clipwin::MAX_TEXT => {
                 if !crossing(text.as_bytes()) {
@@ -326,8 +458,44 @@ pub async fn clip_send(app: AppHandle, host_id: String) -> Result<Value, String>
     if text.is_empty() {
         return Err(fail(0, "there is no copied text on this device"));
     }
-    call_json(&host_id, "POST", "/api/clipboard", json!({ "text": text })).await?;
+    // Android's own mark for passwords; the PC then treats it as one too.
+    #[cfg(target_os = "android")]
+    let private = crate::keystore::copied_private().unwrap_or(false);
+    #[cfg(not(target_os = "android"))]
+    let private = false;
+    call_json(&host_id, "POST", "/api/clipboard", json!({ "text": text, "private": private })).await?;
     Ok(json!({ "chars": text.chars().count() }))
+}
+
+/// The person pasted into a host's window while a private copy was held back
+/// for it: sends it now, marked private. False if there is nothing to send
+/// any more (something else was copied since), so the paste is an ordinary one.
+#[tauri::command]
+pub async fn clip_paste(app: AppHandle, host_id: String) -> Result<bool, String> {
+    let Some(_seq) = held(&host_id) else { return Ok(false) };
+    #[cfg(windows)]
+    let text = tokio::task::spawn_blocking(move || crate::clipwin::read_private(_seq)).await.map_err(|e| fail(0, e))?.map_err(crate::err0)?;
+    #[cfg(target_os = "linux")]
+    let text = if marked_private().await { read_local_text(&app).ok().filter(|t| !t.is_empty()) } else { None };
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let text: Option<String> = None;
+    let Some(text) = text else {
+        let_go(&app, &host_id);
+        return Ok(false);
+    };
+    crossing(text.as_bytes());
+    call_json(&host_id, "POST", "/api/clipboard", json!({ "text": text, "private": true })).await?;
+    Ok(true)
+}
+
+/// Copies here the text the PC marked private, because the person asked.
+#[tauri::command]
+pub async fn clip_fetch_private(app: AppHandle, host_id: String, seq: u32) -> Result<(), String> {
+    let path = format!("/api/clipboard?private={seq}");
+    let answer = call(&host_id, "GET", &path, Vec::new(), None, Duration::from_secs(20)).await?.ok()?.json()?;
+    let text = answer["text"].as_str().ok_or_else(|| fail(0, "the PC sent no text"))?;
+    crossing(text.as_bytes());
+    set_local_private(&app, text).map_err(|e| fail(0, e))
 }
 
 fn read_local_text(_app: &AppHandle) -> Result<String, String> {
@@ -335,6 +503,8 @@ fn read_local_text(_app: &AppHandle) -> Result<String, String> {
     {
         match crate::clipwin::read() {
             Ok(crate::clipwin::Content::Text(text)) => Ok(text),
+            // Sent by `clip_paste`, or not at all.
+            Ok(crate::clipwin::Content::Private { .. }) => Err(fail(0, "what was copied is marked private; paste it with Ctrl+V")),
             Ok(_) => Ok(String::new()),
             Err(e) => Err(fail(0, e)),
         }
@@ -698,5 +868,22 @@ mod tests {
         assert_eq!(safe_name("..\\..\\evil.exe"), "evil.exe");
         assert_eq!(safe_name("a/b:c?.txt"), "b_c_.txt");
         assert_eq!(safe_name(" . "), "file");
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod clipboard_tests {
+    use super::*;
+
+    /// Text offered by the Linux host side, private or not, as the app sees
+    /// it: the mark one of them sets is the mark the other looks for.
+    #[test]
+    #[ignore = "needs an X11 screen, and replaces what is on its clipboard"]
+    fn the_mark_is_seen() {
+        for private in [true, false, true] {
+            crate::phonehost::linuxside::offer_text("hunter2".into(), private);
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(x11_mark().unwrap(), private);
+        }
     }
 }

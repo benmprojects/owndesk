@@ -158,6 +158,9 @@ pub fn open_sessions() -> Vec<super::auth::Open> {
         .collect()
 }
 
+/// Why a session ended when the viewer said goodbye.
+const VIEWER_LEFT: &str = "The viewer disconnected.";
+
 fn end_where(which: impl Fn(&Active) -> bool, why: &'static str) {
     active().retain(|a| {
         if which(a) {
@@ -256,7 +259,7 @@ impl PeerConnectionEventHandler for Handler {
                         let kind = value["t"].as_str().unwrap_or("");
                         match kind {
                             "bye" => {
-                                let _ = done.try_send("The viewer disconnected.");
+                                let _ = done.try_send(VIEWER_LEFT);
                                 break;
                             }
                             // Listening is part of viewing, so a view-only device may.
@@ -594,8 +597,11 @@ pub async fn create(
         let open = channel.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(open) = open {
             let notice = json!({ "t": "end", "why": why }).to_string();
-            if open.send_text(&notice).await.is_ok() {
-                tokio::time::sleep(Duration::from_millis(200)).await;
+            // A viewer that doesn't hear this takes it for a lost connection
+            // and opens the session again, so wait for its goodbye.
+            if open.send_text(&notice).await.is_ok() && why != VIEWER_LEFT {
+                let heard = async { while done_rx.recv().await.is_some_and(|reason| reason != VIEWER_LEFT) {} };
+                let _ = tokio::time::timeout(Duration::from_secs(2), heard).await;
             }
         }
         let _ = peer.close().await;

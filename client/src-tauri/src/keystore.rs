@@ -107,6 +107,18 @@ pub fn bridge_connect(port: u16, token: &str) -> Result<()> {
     ask("bridgeConnect", serde_json::json!({ "port": port, "token": token }).to_string()).map(|_| ())
 }
 
+/// Whether what is on the phone's clipboard is marked as a password or the
+/// like (Android's "sensitive" flag, which password managers set).
+pub fn copied_private() -> Result<bool> {
+    ask("copiedPrivate", String::new()).map(|answer| answer == "yes")
+}
+
+/// Puts text on the phone's clipboard with that mark, so Android doesn't show
+/// it in the preview.
+pub fn copy_private(text: &str) -> Result<()> {
+    ask("copyPrivate", text.to_string()).map(|_| ())
+}
+
 /// Opens Android's Accessibility settings or OwnDesk's App info.
 pub fn open_settings(which: &str) -> Result<()> {
     ask("openSettings", which.to_string()).map(|_| ())

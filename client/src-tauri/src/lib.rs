@@ -477,6 +477,30 @@ async fn call(host: &Host, method: &str, path: &str, body: Option<&Value>) -> Re
     Err(fail(401, "the PC would not accept this device"))
 }
 
+/// Where this device stands with a host after a lost connection, for the
+/// viewer's trying again: "ready" (it can connect), "asks" (the host would
+/// first ask the person there) or "offline". It never signs in, so it never
+/// puts that question on the host's screen, and it moves the session to the
+/// address the host answers on now (this device may have changed networks).
+#[tauri::command]
+async fn standing(host_id: String) -> Result<&'static str, String> {
+    let host = store::find_host(&host_id).map_err(err0)?;
+    let now = probe(host_id).await?;
+    let Some(address) = now["address"].as_str().filter(|_| now["online"] == true) else { return Ok("offline") };
+    if let Some((token, _)) = session(&host.id) {
+        match net::request(address, host.port, &host.id, "GET", "/api/windows", Some(&token), None, Duration::from_secs(10)).await {
+            Ok(reply) if reply.status == 401 => set_session(&host.id, None),
+            Ok(reply) if reply.status >= 500 => return Ok("offline"), // still starting
+            Ok(_) => {
+                set_session(&host.id, Some((token, address.to_string())));
+                return Ok("ready");
+            }
+            Err(_) => return Ok("offline"),
+        }
+    }
+    Ok(if host.perms.unattended { "ready" } else { "asks" })
+}
+
 /// STUN and TURN servers for the video, when the host was reached through its
 /// rendezvous server (the two devices are on different networks). `null` when
 /// connected directly: the local network and Tailscale need none.
@@ -619,6 +643,7 @@ pub fn run() {
         sign_in,
         host_request,
         ice_servers,
+        standing,
         rename_host,
         forget_host,
         decode_qr,
@@ -632,6 +657,8 @@ pub fn run() {
         transfer::clip_watch,
         transfer::clip_unwatch,
         transfer::clip_send,
+        transfer::clip_paste,
+        transfer::clip_fetch_private,
         transfer::send_files,
         transfer::get_files,
         filemgr::fs_list,
@@ -692,6 +719,7 @@ pub fn run() {
         sign_in,
         host_request,
         ice_servers,
+        standing,
         rename_host,
         forget_host,
         decode_qr,
@@ -699,6 +727,8 @@ pub fn run() {
         transfer::clip_watch,
         transfer::clip_unwatch,
         transfer::clip_send,
+        transfer::clip_paste,
+        transfer::clip_fetch_private,
         transfer::send_files,
         transfer::get_files,
         filemgr::fs_list,

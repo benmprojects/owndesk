@@ -6,10 +6,15 @@
 //! The API, all under the pinned HTTPS connection:
 //!   GET  /api/clipboard                 → {seq}: where the clipboard is now
 //!   GET  /api/clipboard?since=N         → waits up to 25 s for a change, then
-//!        {seq, kind: text|image|files|own|empty, text?, size?, files?, folders?}
+//!        {seq, kind: text|image|files|private|own|empty, text?, size?,
+//!        files?, folders?, fetch?}
+//!   GET  /api/clipboard?private=N       → {text}: text the PC marked private
+//!        (a password manager's copy), because the person asked for it
 //!   GET  /api/clipboard/image?seq=N     → the picture, as PNG
 //!   GET  /api/clipboard/file?seq=N&i=I&offset=O → up to 4 MB of a copied file
-//!   POST /api/clipboard {text}          → puts text on the clipboard
+//!   POST /api/clipboard {text, private?} → puts text on the clipboard
+//!        (private: kept out of the PC's clipboard history, and off the
+//!        clipboard after a minute)
 //!   POST /api/clipboard/image (PNG)     → puts a picture on the clipboard
 //!   POST /api/files/start {name, size}  → {id}: begins receiving a file
 //!   POST /api/files/chunk?id=X&offset=O (bytes) → the next part
@@ -79,9 +84,35 @@ fn query(pq: &str) -> HashMap<String, String> {
         .collect()
 }
 
+/// Whether Windows has this session locked. The desktop on screen does not
+/// tell: the lock screen's picture is on the ordinary one, and only the box
+/// for the PIN or password has one to itself.
+fn session_locked() -> bool {
+    use windows::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
+    };
+    let mut buffer = windows::core::PWSTR::null();
+    let mut bytes = 0u32;
+    unsafe {
+        // Not being told counts as locked.
+        if WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut buffer, &mut bytes).is_err() {
+            return true;
+        }
+        let info = buffer.0.cast::<WTSINFOEXW>();
+        let locked = (bytes as usize) < size_of::<WTSINFOEXW>()
+            || (*info).Level != 1
+            || (*info).Data.WTSInfoExLevel1.SessionFlags == WTS_SESSIONSTATE_LOCK as i32;
+        WTSFreeMemory(buffer.0.cast());
+        locked
+    }
+}
+
 /// Whether the PC is on the normal desktop (not the lock or sign-in screen,
 /// nor a UAC prompt).
 pub fn on_normal_desktop() -> bool {
+    if session_locked() {
+        return false;
+    }
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::System::StationsAndDesktops::{CloseDesktop, DESKTOP_ACCESS_FLAGS, OpenInputDesktop};
     unsafe {
@@ -100,6 +131,7 @@ pub async fn handle(method: &str, pq: &str, body: Vec<u8>) -> Reply {
     let path = pq.split('?').next().unwrap_or(pq).to_string();
     let q = query(pq);
     let outcome = match (method, path.as_str()) {
+        ("GET", "/api/clipboard") if q.contains_key("private") => blocking(move || private_text(&q)).await,
         ("GET", "/api/clipboard") => return poll(q.get("since").and_then(|s| s.parse().ok())).await,
         ("GET", "/api/clipboard/image") => blocking(move || picture(&q)).await,
         ("GET", "/api/clipboard/file") => blocking(move || file_chunk(&q)).await,
@@ -177,8 +209,21 @@ fn describe(seq: u32) -> Result<Value> {
             *FILES.lock().unwrap_or_else(|e| e.into_inner()) = Some((seq, list));
             json!({ "seq": seq, "kind": "files", "files": files, "folders": folders })
         }
+        // Said, not sent: it stays here unless the person asks for it.
+        Content::Private { text } => json!({ "seq": seq, "kind": "private", "fetch": text }),
         Content::Empty => json!({ "seq": seq, "kind": "empty" }),
     })
+}
+
+/// Text marked private, for a person who asked for it.
+fn private_text(q: &HashMap<String, String>) -> Result<Reply> {
+    must_be_on_desktop()?;
+    let seq: u32 = q.get("private").and_then(|s| s.parse().ok()).context("which copy? (private)")?;
+    let text = clipwin::read_private(seq)?.context("that is no longer on the PC's clipboard")?;
+    if text.chars().count() > clipwin::MAX_TEXT {
+        bail!("the text is too long");
+    }
+    Ok(json_reply(200, json!({ "text": text })))
 }
 
 fn wanted_seq(q: &HashMap<String, String>) -> Result<u32> {
@@ -231,7 +276,11 @@ fn set_text(body: &[u8]) -> Result<Reply> {
     if text.chars().count() > clipwin::MAX_TEXT {
         bail!("the text is too long");
     }
-    clipwin::write_text(text)?;
+    if value["private"] == true {
+        clipwin::write_private(text)?;
+    } else {
+        clipwin::write_text(text)?;
+    }
     remember_own();
     Ok(json_reply(200, json!({ "seq": clipwin::sequence() })))
 }

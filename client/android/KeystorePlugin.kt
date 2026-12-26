@@ -115,6 +115,26 @@ class KeystorePlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    // The clipboard, while the app is in front: whether what was copied is
+    // marked as a password or the like, and copying text with that mark.
+    @Command
+    fun copiedPrivate(invoke: Invoke) {
+        activity.runOnUiThread { reply(invoke, if (Files.clipboardIsPrivate(activity)) "yes" else "no") }
+    }
+
+    @Command
+    fun copyPrivate(invoke: Invoke) {
+        val text = invoke.parseArgs(KeystoreData::class.java).data
+        activity.runOnUiThread {
+            try {
+                Files.putOnClipboard(activity, text, private = true)
+                reply(invoke, "ok")
+            } catch (e: Exception) {
+                invoke.reject("the phone couldn't take that on its clipboard: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
     // ── the phone host (phonehost/ in the Rust code) ──────────────────────────
 
     private fun reply(invoke: Invoke, text: String) {

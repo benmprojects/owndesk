@@ -71,8 +71,10 @@ gstreamer = "0.25"
 gstreamer-app = "0.25"
 # Wayland: the desktop's own screen sharing and remote control (the portal).
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "remote_desktop", "screencast"] }
-# Copied text, to and from the device being controlled.
+# Copied text, to and from the device being controlled, and (with what the
+# plugin itself uses on Wayland) whether a password manager marked it private.
 tauri-plugin-clipboard-manager = "2"
+wl-clipboard-rs = "0.9"
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-barcode-scanner = "2"

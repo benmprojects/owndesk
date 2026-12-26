@@ -213,7 +213,7 @@ object Bridge {
           AudioCapture.stop()
         }
       }
-      "clip" -> Files.setClipboard(context, message.optString("text"))
+      "clip" -> Files.setClipboard(context, message.optString("text"), message.optBoolean("private"))
       "save" -> thread(isDaemon = true) { Files.saveToDownloads(context, message.optString("path"), message.optString("name"), message.optString("id")) }
     }
   }

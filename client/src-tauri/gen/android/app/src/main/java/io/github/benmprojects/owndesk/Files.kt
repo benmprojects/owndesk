@@ -7,6 +7,7 @@ import android.content.Context
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.PersistableBundle
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import org.json.JSONObject
@@ -18,13 +19,25 @@ import java.io.File
 object Files {
   private val main = Handler(Looper.getMainLooper())
 
-  fun setClipboard(context: Context, text: String) {
+  // Android's own mark for passwords (ClipDescription.EXTRA_IS_SENSITIVE,
+  // named there since Android 13): the preview shows dots instead of the text.
+  private const val SENSITIVE = "android.content.extra.IS_SENSITIVE"
+
+  fun clipboardIsPrivate(context: Context): Boolean =
+    context.getSystemService(ClipboardManager::class.java).primaryClipDescription?.extras?.getBoolean(SENSITIVE) == true
+
+  fun putOnClipboard(context: Context, text: String, private: Boolean) {
+    val clip = ClipData.newPlainText("OwnDesk", text)
+    if (private) clip.description.extras = PersistableBundle().apply { putBoolean(SENSITIVE, true) }
+    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+  }
+
+  fun setClipboard(context: Context, text: String, private: Boolean) {
     main.post {
       // Android can refuse (very long text, for one): say so, rather than
       // let it end the app or pass unnoticed.
       try {
-        val clipboard = context.getSystemService(ClipboardManager::class.java)
-        clipboard.setPrimaryClip(ClipData.newPlainText("OwnDesk", text))
+        putOnClipboard(context, text, private)
       } catch (e: Exception) {
         Bridge.sendJson(JSONObject().put("t", "notice").put("s", "The phone couldn't take that on its clipboard: ${e.javaClass.simpleName}"))
       }

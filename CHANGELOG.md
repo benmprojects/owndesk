@@ -4,6 +4,24 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
+## Unreleased
+
+- **A lost connection comes back by itself.** When the network drops or the
+  PC restarts, the viewer keeps trying for 15 minutes and opens the same
+  screen or app again, instead of going back to the list after 20 seconds.
+  **Try now** and **Stop** are there while it does. A session that someone
+  ended, here or at the PC, stays ended, and a PC that asks before letting
+  this device in isn't asked until you press **Connect**.
+- **Passwords stay out of clipboard syncing.** What a password manager marks
+  as private isn't sent when it is copied. From Windows or Linux it goes to
+  the PC when you press Ctrl+V in the picture; copied on the PC, it stays
+  there unless you choose **Copy it here**. Either way it keeps its mark, and
+  on Windows it is taken off the clipboard again after a minute. (Needs this
+  version on both; a copy without the mark, as from most password managers'
+  browser extensions, can't be told from any other text.)
+- **Locked means locked.** The clipboard and files stop as soon as a Windows
+  PC is locked. Until now they went on until its sign-in box was showing.
+
 ## 0.4.21 (23/12/2026)
 
 - **Access ends when the session does.** Disconnect on the PC's session bar

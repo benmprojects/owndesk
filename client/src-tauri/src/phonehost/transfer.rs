@@ -2,7 +2,7 @@
 //! (src/transfer.rs) so the apps work unchanged:
 //!   GET  /api/clipboard[?since=N]   → the phone never reports a change:
 //!        Android doesn't let a background app read the clipboard
-//!   POST /api/clipboard {text}      → puts text on the phone's clipboard
+//!   POST /api/clipboard {text, private?} → puts text on the phone's clipboard
 //!   POST /api/files/start {name, size} → {id}
 //!   POST /api/files/chunk?id=X&offset=O (bytes)
 //!   POST /api/files/finish {ids}    → saved in the phone's Downloads
@@ -92,6 +92,9 @@ pub async fn poll(auth::Authed(device): auth::Authed, Query(q): Query<Since>) ->
 #[derive(Deserialize)]
 pub struct Text {
     text: String,
+    /// A password or the like: the clipboard is told so.
+    #[serde(default)]
+    private: bool,
 }
 
 pub async fn set_text(auth::Authed(device): auth::Authed, axum::Json(body): axum::Json<Text>) -> Response {
@@ -101,7 +104,7 @@ pub async fn set_text(auth::Authed(device): auth::Authed, axum::Json(body): axum
     if body.text.chars().count() > 1_000_000 {
         return refuse(StatusCode::PAYLOAD_TOO_LARGE, super::named!("That text is too long for the ", "'s clipboard."));
     }
-    bridge::send(&json!({ "op": "clip", "text": body.text }));
+    bridge::send(&json!({ "op": "clip", "text": body.text, "private": body.private }));
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     axum::Json(json!({ "seq": seq })).into_response()
 }

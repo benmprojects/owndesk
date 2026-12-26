@@ -643,7 +643,9 @@ async function call(path, body, authed) {
 }
 
 // This device's name and what the PC lets it do, as chips.
+let unattended = false;            // it lets this device in without asking
 function showWho(r) {
+  unattended = !!r.perms.unattended;
   who.textContent = '';
   const chip = (icon, text) => {
     const c = document.createElement('span');
@@ -1078,8 +1080,12 @@ class AppPeer extends EventTarget {
 // The browser's own peer where there is one.
 const Peer = window.RTCPeerConnection || (native && window.VideoDecoder ? AppPeer : null);
 
-async function connect(w) {
+// `again`: an attempt by `retry` below; anything else that connects (the
+// person chose something) ends the trying.
+async function connect(w, again = false) {
+  if (!again) stopRetry();
   msg.textContent = 'Connecting…';
+  let me = null;
   try {
     // Reached through the rendezvous server, the two devices are on different
     // networks: the video needs STUN to find a direct path, or the relay when
@@ -1088,7 +1094,7 @@ async function connect(w) {
     if (native) { try { ice = await native.invoke('ice_servers', { hostId: nativeHost }); } catch {} }
     // Events from a connection we have since replaced (switching screens) are ignored.
     if (!Peer) throw new Error('This browser cannot play the video (it has no WebRTC).');
-    const me = new Peer(ice ? { iceServers: ice.iceServers } : undefined);
+    me = new Peer(ice ? { iceServers: ice.iceServers } : undefined);
     pc = me;
     pc.addTransceiver('video', { direction: 'recvonly' });
     pc.addTransceiver('audio', { direction: 'recvonly' });
@@ -1128,6 +1134,7 @@ async function connect(w) {
     };
     // 'disconnected' is a pause, not the end: across the internet (a phone
     // changing cell, a relay hiccup) it usually carries on within seconds.
+    // When it doesn't, the connection is made anew (`lost`).
     let paused = null;
     pc.onconnectionstatechange = () => {
       if (pc !== me) return;
@@ -1136,14 +1143,15 @@ async function connect(w) {
       $('live').parentElement.title = state === 'connected' ? 'Connected' : 'Reconnecting…';
       if (state === 'connected') {
         if (paused) { clearTimeout(paused); paused = null; hideXfer(); }
+        if (retry) { stopRetry(); hideXfer(); }
       } else if (state === 'disconnected') {
         if (!paused) {
-          showXfer('Connection interrupted. Reconnecting…', [], null, 20000);
-          paused = setTimeout(() => { if (pc === me && me.connectionState !== 'connected') leave('The connection to the host was lost.'); }, 20000);
+          showXfer('Connection interrupted. Reconnecting…', [], null, PAUSE_ALLOWED);
+          paused = setTimeout(() => { if (pc === me && me.connectionState !== 'connected') lost(w); }, PAUSE_ALLOWED);
         }
       } else if (state === 'failed' || state === 'closed') {
         clearTimeout(paused);
-        leave('The connection to the host ended.');
+        lost(w);
       }
     };
 
@@ -1187,9 +1195,87 @@ async function connect(w) {
     // Refresh the switcher's list in the background (windows come and go).
     api('/api/windows').then(list => { entries = list; fillSwitcher(); showCapsule(); showScreenButton(); }).catch(() => {});
   } catch (e) {
+    if (me && pc && pc !== me) return; // a newer attempt has taken over
+    if (retry && again && passing(e)) { teardown(); current = null; waitAndRetry(); return; }
     leave(e.message);
   }
 }
+
+// ---- a lost connection -------------------------------------------------------
+// The network went, or the PC restarted: nobody ended the session, so it is
+// opened again as soon as the PC can be reached, for a quarter of an hour. A
+// session that someone ended (here, or at the PC, which says so) stays ended.
+//
+// Trying by itself never puts a question on the PC's screen: when the PC
+// would have to ask someone first, the person here is told instead.
+const PAUSE_ALLOWED = 10000;       // how long an interruption may mend itself
+const RETRY_FOR = 15 * 60000;
+const RETRY_WAITS = [1, 2, 3, 5, 8, 10, 15];   // seconds; the last one repeats
+let retry = null;                  // { w, until, tries, timer, busy }
+
+// Whether trying again may help: no answer, or the PC isn't ready yet. (The PC
+// saying no, or that the window is gone, is an answer.)
+const passing = e => !e?.status || e.status >= 500 || (e.status === 409 && /too long/.test(e.message));
+
+function lost(w) {
+  const back = detour?.back || w;
+  detour = null;
+  teardown();
+  current = null;
+  hidePhone();
+  if (!retry) retry = { until: Date.now() + RETRY_FOR, tries: 0, timer: 0, busy: false };
+  retry.w = back;
+  retry.busy = false;
+  waitAndRetry();
+}
+function stopRetry() {
+  if (!retry) return;
+  clearTimeout(retry.timer);
+  retry = null;
+}
+function waitAndRetry() {
+  const mine = retry;
+  clearTimeout(mine.timer);
+  mine.busy = false;
+  if (Date.now() > mine.until) return leave('The connection was lost, and the PC couldn\'t be reached for 15 minutes.');
+  sayRetry('Connection lost. Trying again…');
+  const wait = RETRY_WAITS[Math.min(mine.tries++, RETRY_WAITS.length - 1)];
+  mine.timer = setTimeout(() => tryAgain(), wait * 1000);
+}
+function sayRetry(text, button = 'Try now') {
+  if (appEntry) { note(text, true); $('again').textContent = button; }
+  else showXfer(text, [[button, () => tryAgain(true)], ['Stop', () => leave('The connection to the PC was lost.')]]);
+}
+// `asked`: the person pressed the button or came back to this page, so the PC
+// may ask someone there, as when connecting by hand.
+async function tryAgain(asked = false) {
+  const mine = retry;
+  if (!mine || mine.busy) return;
+  if (document.hidden) return;     // nobody is looking; tried on coming back
+  clearTimeout(mine.timer);
+  mine.busy = true;
+  sayRetry('Connection lost. Trying again…');
+  const how = await standing();
+  if (retry !== mine) return;
+  if (how === 'offline') return waitAndRetry();
+  if (how === 'asks' && !asked) {
+    mine.busy = false;             // waits for the person, however long
+    return sayRetry('The PC can be reached again, but someone there has to allow this device first.', 'Connect');
+  }
+  await connect(mine.w, true);
+}
+// Where this device stands with the PC: 'ready' (it can connect), 'asks' (the
+// PC would ask someone first) or 'offline'.
+async function standing() {
+  if (native) return native.invoke('standing', { hostId: nativeHost }).catch(() => 'offline');
+  try {
+    const answer = await fetch('/api/windows', { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(8000) });
+    if (answer.status === 401) return unattended ? 'ready' : 'asks';
+    return answer.status < 500 ? 'ready' : 'offline';
+  } catch { return 'offline'; }
+}
+// The network came back: no need to wait out the pause.
+window.addEventListener('online', () => { if (retry && !retry.busy) tryAgain(); });
 
 // An administrator prompt (UAC). Windows puts it on a screen of its own that
 // an app window's picture doesn't show and its clicks can't reach, so the app
@@ -1273,6 +1359,8 @@ function teardown(switching = false) {
 }
 
 function leave(reason) {
+  stopRetry();
+  $('again').textContent = 'Reconnect';
   // Ended while out of sight: open it again when back (see 'hidden').
   reopen = document.hidden && current ? (detour?.back || current) : null;
   teardown();
@@ -1312,7 +1400,14 @@ async function showStats() {
 
 // ---- input -----------------------------------------------------------------
 
+// While a private copy is on its way to the PC (`pastePrivate`), keys wait
+// their turn behind it, so an Enter typed straight after a password isn't
+// pressed before the password is there.
+let waitingKeys = null;
+const isKey = event => event.t === 'kd' || event.t === 'ku' || event.t === 'tx';
+
 function send(event) {
+  if (waitingKeys && isKey(event)) { waitingKeys.push(event); return; }
   const open = channel && channel.readyState === 'open';
   if (open) channel.send(JSON.stringify(event));
   if (debugLog && event.t !== 'mm') debug(`send ${event.t}${event.b ?? ''} ${open ? '' : '(channel ' + (channel?.readyState || 'none') + ')'}`);
@@ -1705,6 +1800,7 @@ view.addEventListener('keydown', e => {
   }
   e.preventDefault();
   held.add(e.code);
+  if (heldCopy && !e.repeat && ((e.ctrlKey && !e.altKey && e.code === 'KeyV') || (e.shiftKey && !e.ctrlKey && !e.altKey && e.code === 'Insert'))) pastePrivate();
   send({ t: 'kd', code: e.code, k: e.key && e.key.length === 1 ? e.key : undefined });
 });
 view.addEventListener('keyup', e => {
@@ -1727,6 +1823,7 @@ document.addEventListener('visibilitychange', () => document.hidden && releaseAl
 let reopen = null;
 document.addEventListener('visibilitychange', () => {
   send({ t: 'hidden', on: document.hidden });
+  if (!document.hidden && retry) return tryAgain(true);
   if (document.hidden || !reopen) return;
   const w = reopen;
   reopen = null;
@@ -2031,7 +2128,7 @@ async function startApp() {
   await connect(appEntry);
   if (!current) return; // leave() has shown why
 }
-$('again').onclick = () => startApp();
+$('again').onclick = () => retry ? tryAgain(true) : startApp();
 $('closewin').onclick = () => native.invoke('close_app_window').catch(() => window.close());
 
 $('full').onclick = async () => {
@@ -2592,7 +2689,7 @@ function startTransfers() {
   loadPerms().then(p => {
     if (p?.clipboard && !watching && pc === me && current) {
       watching = true;
-      native.invoke('clip_watch', { hostId: nativeHost }).catch(() => {});
+      native.invoke('clip_watch', { hostId: nativeHost }).then(holding => { heldCopy = holding === true; }).catch(() => {});
     }
   });
 }
@@ -2630,6 +2727,27 @@ async function getFiles(offer) {
   } catch (err) { showXfer(plain(err), [['OK', hideXfer]]); }
   busy = false;
 }
+// Something copied on this device was marked private by its program (a
+// password manager, say). It isn't sent as other copies are, only when it is
+// pasted into the picture. `heldCopy` says there is such a copy.
+let heldCopy = false, tellHeld = false;
+function sayHeld() {
+  tellHeld = false;
+  showXfer('What you copied is marked private, so it stays on this device until you press Ctrl+V here.', [], null, 6000);
+}
+window.addEventListener('focus', () => { if (tellHeld && heldCopy && current && !busy) sayHeld(); });
+async function pastePrivate() {
+  if (waitingKeys) return;
+  const keys = waitingKeys = [];
+  let went = true;
+  try { await native.invoke('clip_paste', { hostId: nativeHost }); }
+  catch (err) { went = false; showXfer(`Not pasted: ${plain(err)}`, [], null, 6000); }
+  waitingKeys = null;
+  // Not there: pressing the keys would paste something else, or send a form
+  // without the password. Only letting go of keys is passed on.
+  for (const event of keys) if (went || event.t === 'ku') send(event);
+}
+
 // Phone: send what this phone copied, then paste it on the PC.
 async function pasteToPC() {
   try {
@@ -2667,8 +2785,20 @@ if (nativeHost) {
     showXfer(`${p.dir === 'up' ? 'Sending' : 'Getting'} ${p.name}${count}: ${fmtSize(p.done)} of ${fmtSize(p.size)}`, [], p.size ? p.done / p.size : 1);
   });
   listen?.('clip', ({ payload: p }) => {
-    if (p.hostId !== nativeHost || !current || busy) return;
-    if (p.kind === 'image-skipped') showXfer('A picture was copied on the PC. Pictures sync with the Windows app only.', [], null, 4000);
+    if (p.hostId !== nativeHost) return;
+    if (p.kind === 'held' || p.kind === 'unheld') heldCopy = p.kind === 'held' && !!perms?.control;
+    if (p.kind === 'unheld') tellHeld = false;
+    if (!current || busy) return;
+    if (p.kind === 'held' && heldCopy) { if (document.hasFocus()) sayHeld(); else tellHeld = true; }
+    else if (p.kind === 'private') {
+      const copy = async () => {
+        try { await native.invoke('clip_fetch_private', { hostId: nativeHost, seq: p.seq }); showXfer('Copied to this device.', [], null, 3000); }
+        catch (err) { showXfer(plain(err), [], null, 5000); }
+      };
+      showXfer('What was copied on the PC is marked private (a password, say), so it stayed there.',
+        p.fetch && perms?.control ? [['Copy it here', copy], ['OK', hideXfer]] : [], null, 8000);
+    }
+    else if (p.kind === 'image-skipped') showXfer('A picture was copied on the PC. Pictures sync with the Windows app only.', [], null, 4000);
     else if (p.kind === 'error' && p.why) showXfer(`Clipboard: ${plain(p.why)}`, [], null, 5000);
   });
   // Windows: drop files on the picture to send them.

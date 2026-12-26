@@ -36,6 +36,16 @@ app's session. If the session ends (for example, the person at the PC clicks
 Disconnect), the window says why and offers Reconnect. Screens still stream
 in the main window.
 
+## When the connection is lost
+
+If the network drops or the PC restarts, the viewer tries again by itself for
+15 minutes and opens the same screen or app, on whatever address the PC
+answers now (its rendezvous server included). It waits while the viewer is out
+of sight. **Try now** doesn't wait for the next attempt; **Stop** gives up. If
+the PC would have to ask someone there first, the viewer says so and waits for
+you to press **Connect**. A window that was closed meanwhile can't be opened
+again, and the viewer says that too.
+
 ## On a phone
 
 The viewer uses a phone layout on touch screens:
@@ -80,6 +90,9 @@ Needs the PC to allow this device the clipboard or files permission
 - **Clipboard:** on Windows, copy on either side and paste on the other (text
   and pictures). On a phone, text copied on the PC lands on the phone by
   itself; **More → Paste to PC** sends the phone's copied text and pastes it.
+- **Passwords:** what a password manager marks as private isn't synced. Press
+  Ctrl+V in the picture to send and paste it; one copied on the PC is only
+  mentioned, with **Copy it here**. See [security](../docs/security.md).
 - **Files to the PC:** drop files on the window (Windows), **Send files** on
   the toolbar, or **More → Send files to PC** on a phone. They land in the
   PC's Downloads folder and on its clipboard, ready to paste into a folder.
@@ -548,7 +561,8 @@ both the app and, on the **This computer** page, a host.
   [docs/linux-host.md](../docs/linux-host.md).
   The page is `ui/phone.html`, reworded for a computer as it is shown.
 - **Clipboard.** Text copied on Linux goes to the PC as it is copied (the
-  clipboard is looked at twice a second) and the PC's text comes back.
+  clipboard is looked at twice a second) and the PC's text comes back. Copies
+  marked `x-kde-passwordManagerHint` (KeePassXC and others) are held back.
   Pictures and files do not cross to or from Linux yet.
 - **Updates.** The release has one file per kind of build: an AppImage
   replaces itself where it is and starts again; a `.deb` is installed with

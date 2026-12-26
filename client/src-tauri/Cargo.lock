@@ -3197,6 +3197,7 @@ dependencies = [
  "webpki-roots 1.0.12",
  "webrtc",
  "windows",
+ "wl-clipboard-rs",
  "x11rb",
 ]
 

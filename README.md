@@ -85,8 +85,10 @@ so there's no warning to click through ([Tailscale HTTPS](docs/tailscale-https.m
   keeps a phone your organisation issues reachable by IT.
 - **A Linux computer** can control your PCs and phones, and be controlled,
   with its sound, on X11 or Wayland ([Linux](docs/linux.md)).
-- **Clipboard and files** both ways, a **file manager** for the PC's drives
+- **Clipboard and files** both ways (passwords marked private by a password
+  manager are held back until you paste them), a **file manager** for the PC's drives
   (behind its own permission), and **sound** from the whole PC or one app.
+- **Comes back by itself** when the network drops or the PC restarts.
 - **Privacy mode** blanks the PC's screens while you work, and **Lock when I
   disconnect** locks it as you leave.
 - **Picture quality:** Data saver for mobile data, Balanced, or Best (up to

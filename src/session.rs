@@ -374,6 +374,9 @@ struct Handler {
 /// phone keeps waking the radio. The viewer opens it again when it is back.
 const HIDDEN_ALLOWED: Duration = Duration::from_secs(120);
 
+/// Why a session ended when the viewer said goodbye.
+const VIEWER_LEFT: &str = "The viewer disconnected.";
+
 /// Told to the viewer when a session ends for that reason, so it knows to open
 /// it again when it is back in sight.
 const ENDED_HIDDEN: &str = "Closed after two minutes in the background.";
@@ -471,7 +474,7 @@ impl PeerConnectionEventHandler for Handler {
                         // The viewer is leaving: end now rather than waiting
                         // to notice the connection has gone.
                         if message.data.starts_with(br#"{"t":"bye""#) {
-                            let _ = done.try_send("The viewer disconnected.");
+                            let _ = done.try_send(VIEWER_LEFT);
                             break;
                         }
                         // Sound on or off (listening is part of viewing, so
@@ -1271,8 +1274,11 @@ pub async fn create(
                 notice["hidden"] = true.into(); // open it again once back in sight
             }
             let notice = notice.to_string();
-            if open.send_text(&notice).await.is_ok() {
-                tokio::time::sleep(Duration::from_millis(200)).await;
+            // A viewer that doesn't hear this takes it for a lost connection
+            // and opens the session again, so wait for its goodbye.
+            if open.send_text(&notice).await.is_ok() && why != VIEWER_LEFT {
+                let heard = async { while done_rx.recv().await.is_some_and(|reason| reason != VIEWER_LEFT) {} };
+                let _ = tokio::time::timeout(Duration::from_secs(2), heard).await;
             }
         }
         let _ = peer.close().await;

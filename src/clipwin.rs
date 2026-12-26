@@ -3,6 +3,11 @@
 //!
 //! Pictures travel as PNG; on the clipboard they are a 32-bit CF_DIB. Copied
 //! files are CF_HDROP. Nothing here keeps clipboard contents.
+//!
+//! Password managers mark what they copy, so that clipboard history and
+//! syncing leave it alone. OwnDesk does too: `read` says only that something
+//! private is there, `read_private` is for when the person asked for it, and
+//! `write_private` passes the marks on and doesn't leave the text there long.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -15,7 +20,7 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
@@ -26,9 +31,15 @@ pub const MAX_TEXT: usize = 1 << 20;
 /// Pictures bigger than this many pixels are not synced (about 8K by 4K).
 const MAX_PIXELS: u64 = 40_000_000;
 
+/// How long private text that OwnDesk put on the clipboard stays there.
+const PRIVATE_FOR: Duration = Duration::from_secs(60);
+
 /// What is on the clipboard.
 pub enum Content {
     Empty,
+    /// Marked private by the program that copied it (a password manager, say).
+    /// `text`: whether it is text, the only kind `read_private` gives.
+    Private { text: bool },
     Text(String),
     /// A picture, as PNG.
     Image(Vec<u8>),
@@ -99,6 +110,51 @@ fn data(format: u32) -> Option<Vec<u8>> {
     }
 }
 
+/// Whether `DWORD` clipboard data says no. Anything else isn't a no.
+fn says_no(bytes: Option<Vec<u8>>) -> bool {
+    bytes.is_some_and(|b| b.len() >= 4 && u32_at(&b, 0) == 0)
+}
+
+fn named(name: PCWSTR) -> u32 {
+    unsafe { RegisterClipboardFormatW(name) }
+}
+
+/// The marks: "leave this out of anything that watches the clipboard" (being
+/// there is enough), and "may this go in the history" and "may this be sent
+/// to other devices" (a zero is a no). KeePass and others also use the older
+/// "Clipboard Viewer Ignore".
+const KEEP_OUT: PCWSTR = w!("ExcludeClipboardContentFromMonitorProcessing");
+const IGNORE: PCWSTR = w!("Clipboard Viewer Ignore");
+const HISTORY: PCWSTR = w!("CanIncludeInClipboardHistory");
+const CLOUD: PCWSTR = w!("CanUploadToCloudClipboard");
+
+/// Whether what is on the (open) clipboard is marked private.
+fn is_private() -> bool {
+    [KEEP_OUT, IGNORE].into_iter().any(|name| available(named(name))) || [HISTORY, CLOUD].into_iter().any(|name| {
+        let format = named(name);
+        available(format) && says_no(data(format))
+    })
+}
+
+/// The (open) clipboard's text.
+fn text() -> Option<String> {
+    let bytes = available(CF_UNICODETEXT).then(|| data(CF_UNICODETEXT))??;
+    let wide: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+    Some(String::from_utf16_lossy(&wide[..end]))
+}
+
+/// The private text copied at `seq`, for when the person asked for it. None
+/// if something else has been copied since, or it isn't private text.
+pub fn read_private(seq: u32) -> Result<Option<String>> {
+    let _open = Open::new()?;
+    // Nothing can change it while it is held open.
+    if sequence() != seq || !is_private() {
+        return Ok(None);
+    }
+    Ok(text().filter(|t| !t.is_empty()))
+}
+
 /// Reads the clipboard: copied files first, then text, then a picture.
 /// Call it a moment after a change (see `settled`), so the program copying
 /// has finished; the clipboard is held only while its bytes are copied out.
@@ -117,12 +173,11 @@ pub fn read() -> Result<Content> {
         }
         return Ok(Content::Files(files));
     }
-    if available(CF_UNICODETEXT) {
-        if let Some(bytes) = data(CF_UNICODETEXT) {
-            let wide: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-            let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
-            return Ok(Content::Text(String::from_utf16_lossy(&wide[..end])));
-        }
+    if is_private() {
+        return Ok(Content::Private { text: available(CF_UNICODETEXT) });
+    }
+    if let Some(text) = text() {
+        return Ok(Content::Text(text));
     }
     if available(CF_DIB) {
         if let Some(dib) = data(CF_DIB) {
@@ -155,9 +210,9 @@ fn put(format: u32, bytes: &[u8]) -> Result<()> {
     }
 }
 
-/// Replaces the clipboard with text. Lone line feeds become CR LF, as Windows
-/// programs expect.
-pub fn write_text(text: &str) -> Result<()> {
+/// Text as CF_UNICODETEXT. Lone line feeds become CR LF, as Windows programs
+/// expect.
+fn wide(text: &str) -> Vec<u8> {
     let mut wide: Vec<u16> = Vec::with_capacity(text.len() + 8);
     let mut previous = 0u16;
     for unit in text.encode_utf16() {
@@ -168,10 +223,47 @@ pub fn write_text(text: &str) -> Result<()> {
         previous = unit;
     }
     wide.push(0);
-    let bytes: Vec<u8> = wide.iter().flat_map(|u| u.to_le_bytes()).collect();
+    wide.iter().flat_map(|u| u.to_le_bytes()).collect()
+}
+
+/// Replaces the clipboard with text.
+pub fn write_text(text: &str) -> Result<()> {
+    let bytes = wide(text);
     let _open = Open::new()?;
     unsafe { EmptyClipboard() }?;
     put(CF_UNICODETEXT, &bytes)
+}
+
+/// Replaces the clipboard with text marked private, so this computer's own
+/// clipboard history and syncing leave it out, and takes it off again after
+/// a minute unless something else has been copied by then.
+pub fn write_private(text: &str) -> Result<()> {
+    let bytes = wide(text);
+    {
+        let _open = Open::new()?;
+        unsafe { EmptyClipboard() }?;
+        // The marks first: without them the text isn't put there at all.
+        put(named(KEEP_OUT), &1u32.to_le_bytes())?;
+        put(named(HISTORY), &0u32.to_le_bytes())?;
+        put(named(CLOUD), &0u32.to_le_bytes())?;
+        put(CF_UNICODETEXT, &bytes)?;
+    }
+    let mine = sequence();
+    std::thread::spawn(move || {
+        std::thread::sleep(PRIVATE_FOR);
+        let _ = clear_if(mine);
+    });
+    Ok(())
+}
+
+/// Empties the clipboard if nothing has been copied since `seq`.
+fn clear_if(seq: u32) -> Result<bool> {
+    let _open = Open::new()?;
+    if sequence() != seq {
+        return Ok(false);
+    }
+    unsafe { EmptyClipboard() }?;
+    Ok(true)
 }
 
 /// Replaces the clipboard with a picture given as PNG.
@@ -332,6 +424,48 @@ mod tests {
         assert_eq!(&dib[40..44], &[255, 0, 0, 255]);
         let back = dib_to_png(&dib).unwrap();
         assert_eq!(png_to_dib(&back).unwrap(), dib);
+    }
+
+    #[test]
+    fn only_a_zero_is_a_no() {
+        assert!(says_no(Some(vec![0, 0, 0, 0])));
+        assert!(!says_no(Some(vec![1, 0, 0, 0])));
+        assert!(!says_no(Some(vec![0])), "too short to say anything");
+        assert!(!says_no(None));
+    }
+
+    /// Gives this process a window station of its own, and with it a clipboard
+    /// of its own: the one the person is using isn't touched.
+    fn own_clipboard() {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn CreateWindowStationW(name: *const u16, flags: u32, access: u32, security: *const u8) -> isize;
+            fn SetProcessWindowStation(station: isize) -> i32;
+        }
+        unsafe {
+            let station = CreateWindowStationW(std::ptr::null(), 0, 0x37F, std::ptr::null());
+            assert!(station != 0 && SetProcessWindowStation(station) != 0, "no clipboard of its own: {}", std::io::Error::last_os_error());
+        }
+    }
+
+    #[test]
+    #[ignore = "moves the whole test process to a clipboard of its own; run it alone"]
+    fn private_text_keeps_its_marks() {
+        own_clipboard();
+        assert!(matches!(read().unwrap(), Content::Empty), "a clipboard nobody has used");
+
+        write_private("hunter2\nline two").unwrap();
+        let seq = sequence();
+        assert!(matches!(read().unwrap(), Content::Private { text: true }));
+        assert_eq!(read_private(seq).unwrap().as_deref(), Some("hunter2\r\nline two"));
+        assert_eq!(read_private(seq.wrapping_sub(1)).unwrap(), None, "an earlier copy");
+
+        write_text("ordinary").unwrap();
+        assert!(matches!(read().unwrap(), Content::Text(t) if t == "ordinary"));
+        assert_eq!(read_private(sequence()).unwrap(), None, "not private");
+        assert!(!clear_if(seq).unwrap(), "something newer is left alone");
+        assert!(clear_if(sequence()).unwrap());
+        assert!(matches!(read().unwrap(), Content::Empty));
     }
 
     #[test]

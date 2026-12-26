@@ -93,7 +93,7 @@ pub fn handle(message: &Value) {
         }
         "clip" => {
             if let Some(text) = message["text"].as_str() {
-                offer_text(text.to_string());
+                offer_text(text.to_string(), message["private"] == true);
             }
         }
         "sound" => super::linuxsound::set(message["on"] == true),
@@ -656,6 +656,8 @@ static OFFER: Mutex<Option<Arc<Offer>>> = Mutex::new(None);
 
 struct Offer {
     text: String,
+    /// Marked for clipboard managers as a password, so they don't keep it.
+    private: bool,
     withdrawn: AtomicBool,
 }
 
@@ -663,8 +665,8 @@ struct Offer {
 /// long as nothing else is copied, whichever program asks to paste: a small
 /// thread does, until another program takes the clipboard or newer text
 /// replaces this.
-fn offer_text(text: String) {
-    let offer = Arc::new(Offer { text, withdrawn: AtomicBool::new(false) });
+pub(crate) fn offer_text(text: String, private: bool) {
+    let offer = Arc::new(Offer { text, private, withdrawn: AtomicBool::new(false) });
     if let Some(earlier) = OFFER.lock().unwrap_or_else(|e| e.into_inner()).replace(Arc::clone(&offer)) {
         earlier.withdrawn.store(true, Relaxed);
     }
@@ -682,6 +684,11 @@ fn serve_clipboard(offer: &Offer) -> Result<()> {
     let (clipboard, targets, utf8, plain_utf8, plain) =
         (atom(b"CLIPBOARD")?, atom(b"TARGETS")?, atom(b"UTF8_STRING")?, atom(b"text/plain;charset=utf-8")?, atom(b"text/plain")?);
     let string: u32 = AtomEnum::STRING.into();
+    let hint = atom(b"x-kde-passwordManagerHint")?;
+    let mut kinds = vec![targets, utf8, plain_utf8, plain, string];
+    if offer.private {
+        kinds.push(hint);
+    }
     let window = conn.generate_id()?;
     conn.create_window(0, window, root, -10, -10, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new())?;
     conn.set_selection_owner(window, clipboard, x11rb::CURRENT_TIME)?;
@@ -703,7 +710,10 @@ fn serve_clipboard(offer: &Offer) -> Result<()> {
                 // An old program gives no property to answer in: the target's own name is used.
                 let property = if request.property == x11rb::NONE { request.target } else { request.property };
                 let answered = if request.target == targets {
-                    conn.change_property32(PropMode::REPLACE, request.requestor, property, AtomEnum::ATOM, &[targets, utf8, plain_utf8, plain, string])?;
+                    conn.change_property32(PropMode::REPLACE, request.requestor, property, AtomEnum::ATOM, &kinds)?;
+                    true
+                } else if offer.private && request.target == hint {
+                    conn.change_property8(PropMode::REPLACE, request.requestor, property, request.target, b"secret")?;
                     true
                 } else if [utf8, plain_utf8, plain, string].contains(&request.target) {
                     conn.change_property8(PropMode::REPLACE, request.requestor, property, request.target, offer.text.as_bytes())?;

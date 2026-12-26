@@ -17,11 +17,23 @@ How OwnDesk protects your devices, and what it can't protect against. To report 
 - **While connected,** a bar on the PC shows who is connected, with a
   Disconnect button. Disconnect ends every session of that device and signs it
   out. (A device with unattended access can sign in again: take that away, or
-  remove the device, to keep it out.)
+  remove the device, to keep it out.) A viewer whose connection was only lost
+  tries again by itself for 15 minutes, but not after Disconnect, and never
+  in a way that puts the question to the person at the PC.
 - **Access ends with the session.** The clipboard and files work only while a
   session is open. Taking away control or unattended access, or removing a
   device, ends its sessions within a few seconds; turning a phone or Linux
   host off closes every connection to it.
+- **Passwords you copy are held back.** Text that a password manager marks as
+  private is not synced when it is copied, in either direction: it crosses
+  only when you paste it into the picture (Ctrl+V, or **Paste to PC** on a
+  phone) or choose **Copy it here** for one copied on the PC, which needs
+  control and is logged. On the other side it is marked private too, so
+  clipboard history and cloud sync leave it alone, and Windows takes it off
+  the clipboard after a minute. This relies on the program that copied it:
+  many password managers' browser extensions can't set the mark, and then
+  the password syncs like any other text. Turn the clipboard permission off
+  for a device that should never get it.
 - **Everything is logged** to the Windows Application event log (source
   `owndesk`): pairing, sign-in, sessions, permission changes, and every file
   sent or fetched.
