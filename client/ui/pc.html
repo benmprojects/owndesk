@@ -275,9 +275,9 @@ function showTailscale(t) {
   $('tsbtn').hidden = false;
   $('tsbtn').textContent = t.on ? 'Turn off' : 'Turn on';
 }
-$('tsbtn').onclick = () => {
+$('tsbtn').onclick = async () => {
   const on = !!status?.host?.tailscale_https?.on;
-  if (!on && !confirm('Get a certificate from Tailscale?\n\nTailscale’s certificates are published in public logs, so this PC’s Tailscale name (like pc-name.tailnet-name.ts.net) becomes public, for good. Its address and everything else stay private.')) return;
+  if (!on && !await confirm('Get a certificate from Tailscale?\n\nTailscale’s certificates are published in public logs, so this PC’s Tailscale name (like pc-name.tailnet-name.ts.net) becomes public, for good. Its address and everything else stay private.')) return;
   change({ do: 'tailscale-cert', on: !on }, tsSay);
 };
 
@@ -290,7 +290,7 @@ setInterval(() => { if (!document.hidden) refresh(); }, 5000);
 
 $('toggle').onclick = async () => {
   const on = status?.service === 'running';
-  if (on && !confirm('Turn this PC off as a host? Paired devices stay paired, but can’t connect until you turn it on again.')) return;
+  if (on && !await confirm('Turn this PC off as a host? Paired devices stay paired, but can’t connect until you turn it on again.')) return;
   await change({ do: on ? 'off' : 'on' });
 };
 $('adoptbtn').onclick = () => change({ do: 'on' });
@@ -395,7 +395,7 @@ function showDevices(devices) {
     const remove = document.createElement('button');
     remove.className = 'ghost icon'; remove.title = 'Remove this device'; remove.setAttribute('aria-label', 'Remove this device');
     remove.innerHTML = ico('trash');
-    remove.onclick = () => { if (confirm(`Remove ${d.name}? It will need a new pairing code to connect again.`)) change({ do: 'revoke', device: d.id }); };
+    remove.onclick = async () => { if (await confirm(`Remove ${d.name}? It will need a new pairing code to connect again.`)) change({ do: 'revoke', device: d.id }); };
     const browse = flip('browse', 'Browse files', 'folder', 'With it, the device can look through this PC’s folders and copy, make, rename and delete files anywhere you can.');
     toggles.append(flip('control', 'Control', 'pointer'), flip('unattended', 'Unattended', 'unlock'), browse, remove);
     row.append(info, toggles);
@@ -460,7 +460,7 @@ $('lockset').onclick = async () => {
   if (pin !== $('lockpin2').value) return lockSay('The two PINs are not the same.');
   const devices = [...$('lockdevices').querySelectorAll('input:checked')].map(i => i.value);
   const drop = $('lockdevices').querySelectorAll('input:not(:checked)').length;
-  if (!confirm(`Lock this PC for ${plural(devices.length, 'device')}?${drop ? ` ${plural(drop, 'unticked device')} will be removed.` : ''} Keep the PIN somewhere safe: it is the only way to change or remove the lock.`)) return;
+  if (!await confirm(`Lock this PC for ${plural(devices.length, 'device')}?${drop ? ` ${plural(drop, 'unticked device')} will be removed.` : ''} Keep the PIN somewhere safe: it is the only way to change or remove the lock.`)) return;
   if (await change({ do: 'lock-set', pin, devices }, lockSay)) {
     $('lockpin').value = $('lockpin2').value = '';
     lockSay('Locked.', 'good');
@@ -473,7 +473,7 @@ $('lockopen').onclick = async () => {
 $('lockshut').onclick = () => change({ do: 'lock-shut' }, lockSay);
 $('lockremove').onclick = async () => {
   lockSay('');
-  if (!confirm('Remove the company lock? This PC keeps its paired devices, but anyone who administers it can change them and turn the host off again.')) return;
+  if (!await confirm('Remove the company lock? This PC keeps its paired devices, but anyone who administers it can change them and turn the host off again.')) return;
   if (await change({ do: 'lock-remove', pin: $('unlockpin').value }, lockSay)) {
     $('unlockpin').value = '';
     lockSay('The lock is removed.', 'good');

@@ -4,6 +4,17 @@ What changed in each release, newest first. Dates are DD/MM/YYYY. Each
 release's files are on the [Releases](https://github.com/benmprojects/owndesk/releases)
 page; the commit messages have the full detail.
 
+## 0.4.23 (27/12/2026)
+
+- **"Are you sure?" waits for your answer.** In the Windows and Linux app,
+  some buttons went ahead without asking: forgetting a PC, removing a device,
+  moving files to the PC's Recycle Bin, turning the PC off as a host, getting
+  a Tailscale certificate, and setting or removing the company lock. They ask
+  first again, and Cancel means nothing happens.
+- **The Windows host starts on a freshly installed Windows.** It needed a
+  Microsoft component (the Visual C++ runtime) that a new Windows doesn't
+  have, and didn't start without it. It is built in now.
+
 ## 0.4.22 (26/12/2026)
 
 - **A lost connection comes back by itself.** When the network drops or the

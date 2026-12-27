@@ -776,3 +776,27 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running OwnDesk");
 }
+
+#[cfg(test)]
+mod page_tests {
+    /// In the app, `confirm()` answers later (the dialog plugin replaces it):
+    /// without `await`, what it returns counts as a yes before anyone has seen
+    /// the question.
+    #[test]
+    fn every_question_waits_for_its_answer() {
+        let pages = [
+            ("home", include_str!("../../ui/home.html")),
+            ("pc", include_str!("../../ui/pc.html")),
+            ("phone", include_str!("../../ui/phone.html")),
+            ("viewer", include_str!("../../../web/index.html")),
+        ];
+        for (page, text) in pages {
+            for (at, _) in text.match_indices("confirm(") {
+                let line = text[..at].matches('\n').count() + 1;
+                assert!(text[..at].ends_with("await "), "{page}, line {line}: confirm() without await");
+            }
+        }
+        // And the pages may ask it at all.
+        assert!(include_str!("../capabilities/default.json").contains("\"dialog:allow-message\""));
+    }
+}

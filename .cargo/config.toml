@@ -3,3 +3,9 @@
 # installing.
 [env]
 CMAKE = 'C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+
+# Windows: the C runtime is built in. Otherwise the program needs
+# VCRUNTIME140.dll, which a fresh Windows doesn't have, and it doesn't start
+# there.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

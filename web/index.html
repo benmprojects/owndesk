@@ -793,7 +793,7 @@ async function start() {
 }
 
 if (!native) $('forget').onclick = async () => {
-  if (!confirm('Forget this PC? You will need its QR code to pair again.')) return;
+  if (!await confirm('Forget this PC? You will need its QR code to pair again.')) return;
   await forgetIdentity().catch(() => {});
   identity = null;
   showUnpaired();
@@ -2987,10 +2987,10 @@ $('fmrename').onclick = () => {
   const name = prompt('New name:', old);
   if (name && name.trim() && name.trim() !== old) fmChange('fs_rename', { path: fmJoin(old), name: name.trim() }, `Renamed ${old} to ${name.trim()}.`);
 };
-$('fmdelete').onclick = () => {
-  const names = [...fmPicked];
+$('fmdelete').onclick = async () => {
+  const names = [...fmPicked], paths = names.map(fmJoin);
   const what = names.length === 1 ? `"${names[0]}"` : `these ${names.length} items`;
-  if (confirm(`Move ${what} to the PC\u2019s Recycle Bin?`)) fmChange('fs_delete', { paths: names.map(fmJoin) }, `Moved ${what} to the PC\u2019s Recycle Bin.`);
+  if (await confirm(`Move ${what} to the PC\u2019s Recycle Bin?`)) fmChange('fs_delete', { paths }, `Moved ${what} to the PC\u2019s Recycle Bin.`);
 };
 
 // Controls drawn over the picture are OwnDesk's own. What happens on them

@@ -187,7 +187,7 @@ async function render() {
       if (n && n.trim()) { await invoke('rename_host', { hostId: h.id, name: n }); render(); }
     } });
     const forget = Object.assign(document.createElement('button'), { className: 'ghost icon pcedit', title: 'Forget this PC', innerHTML: ico('trash'), onclick: async () => {
-      if (!confirm(`Forget ${h.name}? You will need its QR code to pair again. (To stop this device connecting at all, also remove it on the PC with "owndesk revoke".)`)) return;
+      if (!await confirm(`Forget ${h.name}? You will need its QR code to pair again. (To stop this device connecting at all, also remove it on the PC with "owndesk revoke".)`)) return;
       await invoke('forget_host', { hostId: h.id }); render();
     } });
     rename.classList.add('pcedit');

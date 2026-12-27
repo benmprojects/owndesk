@@ -463,7 +463,7 @@ $('lockset').onclick = async () => {
   if (pin !== $('lockpin2').value) return lockSay('The two PINs are not the same.');
   const devices = ticked('lockdevices'), hosts = ticked('lockhosts');
   const drop = $('lockdevices').querySelectorAll('input:not(:checked)').length + $('lockhosts').querySelectorAll('input:not(:checked)').length;
-  if (!confirm(`Lock this ${computer ? 'computer' : 'phone'} for ${devices.length} device(s) and ${hosts.length} PC(s)?${drop ? ` ${drop} unticked item(s) will be removed.` : ''} Keep the PIN somewhere safe: it is the only way to change or remove the lock.`)) return;
+  if (!await confirm(`Lock this ${computer ? 'computer' : 'phone'} for ${devices.length} device(s) and ${hosts.length} PC(s)?${drop ? ` ${drop} unticked item(s) will be removed.` : ''} Keep the PIN somewhere safe: it is the only way to change or remove the lock.`)) return;
   try {
     await invoke('phone_lock_set', { pin, devices, hosts });
     $('lockpin').value = $('lockpin2').value = '';
@@ -478,7 +478,7 @@ $('lockopen').onclick = async () => {
 $('lockshut').onclick = async () => { await invoke('phone_lock_shut'); refresh(); };
 $('lockremove').onclick = async () => {
   lockSay('');
-  if (!confirm(computer
+  if (!await confirm(computer
     ? 'Remove the company lock? This computer keeps its pairings, but anyone at it can change them and close OwnDesk again.'
     : 'Remove the company lock? The phone keeps its pairings, but anyone holding it can change them and uninstall OwnDesk again.')) return;
   try { await invoke('phone_lock_remove', { pin: $('unlockpin').value }); $('unlockpin').value = ''; lockSay('The lock is removed.', 'good'); refresh(); } catch (e) { lockSay(why(e)); }
@@ -578,7 +578,7 @@ function showDevices(devices) {
     remove.className = 'ghost icon'; remove.title = 'Remove this device'; remove.setAttribute('aria-label', 'Remove this device');
     remove.innerHTML = ico('trash');
     remove.onclick = async () => {
-      if (!confirm(`Remove ${d.name}? It will need a new pairing code to connect again.`)) return;
+      if (!await confirm(`Remove ${d.name}? It will need a new pairing code to connect again.`)) return;
       try { showDevices(await invoke('phone_host_revoke', { id: d.id })); refresh(); } catch (e) { say(why(e), 'bad'); }
     };
     toggles.append(flip('control', 'Control', 'pointer'), flip('unattended', 'Unattended', 'unlock'), remove);
